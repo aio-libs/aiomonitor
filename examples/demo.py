@@ -10,7 +10,6 @@ import enum
 import logging
 import weakref
 
-import uvloop
 from aiohttp import web
 
 import aiomonitor
@@ -124,6 +123,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     match args.loop:
         case LoopImpl.UVLOOP:
+            import uvloop
+
             uvloop.install()
         case _:
             pass
