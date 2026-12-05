@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import contextvars
 import functools
+import heapq
 import logging
 import socket
 import sys
@@ -23,6 +25,7 @@ from typing import (
     Dict,
     Final,
     Generator,
+    Iterator,
     List,
     Optional,
     Sequence,
@@ -42,12 +45,15 @@ from .task import TracedTask, persistent_coro
 from .termui.commands import interact
 from .types import (
     LIVE_TASK_SORT_KEYS,
+    TASK_SUMMARY_GROUP_KEYS,
     TERMINATED_TASK_SORT_KEYS,
     CancellationChain,
     FormatItemTypes,
     FormattedLiveTaskInfo,
     FormattedStackItem,
     FormattedTerminatedTaskInfo,
+    TaskGroupCount,
+    TaskSummary,
     TerminatedTaskInfo,
 )
 from .utils import (
@@ -293,6 +299,26 @@ class Monitor:
             return _since_key
         raise ValueError(f"Unsupported sort key: {sort_by!r}")
 
+    def _iter_running_tasks(
+        self,
+        filter_: str,
+        persistent: bool,
+    ) -> Iterator[asyncio.Task[Any]]:
+        def _match(task: asyncio.Task[Any]) -> bool:
+            if persistent:
+                # untracked tasks should be skipped when showing persistent ones only
+                if not isinstance(task, TracedTask):
+                    return False
+                if task._orig_coro not in persistent_coro:
+                    return False
+            if filter_:
+                return filter_ in task.get_name() or filter_ in self._get_coro_repr(
+                    task
+                )
+            return True
+
+        return filter(_match, asyncio.all_tasks(loop=self._monitored_loop))
+
     def format_running_task_list(
         self,
         filter_: str,
@@ -317,23 +343,9 @@ class Monitor:
             default_key="task_id",
         )
 
-        def _match(task: asyncio.Task[Any]) -> bool:
-            if persistent:
-                # untracked tasks should be skipped when showing persistent ones only
-                if not isinstance(task, TracedTask):
-                    return False
-                if task._orig_coro not in persistent_coro:
-                    return False
-            if filter_:
-                return filter_ in task.get_name() or filter_ in self._get_coro_repr(
-                    task
-                )
-            return True
-
-        all_running_tasks = asyncio.all_tasks(loop=self._monitored_loop)
         sort_key = self._live_task_sort_key(sort_by)
         page, last_key = paginate(
-            filter(_match, all_running_tasks),
+            self._iter_running_tasks(filter_, persistent),
             sort_key,
             limit=limit,
             descending=(sort_order == "desc"),
@@ -363,6 +375,49 @@ class Monitor:
             else None
         )
         return tasks, next_cursor
+
+    def summarize_running_tasks(
+        self,
+        filter_: str,
+        persistent: bool,
+        *,
+        group_by: str = "coro",
+        limit: int | None = None,
+    ) -> TaskSummary:
+        """
+        Count the running tasks grouped by the coroutine or the created location,
+        with the most frequent groups first.  It is more useful than paging through
+        the full list to spot leaking tasks when there are many tasks.
+
+        :raises ValueError: if the group key or the limit is invalid.
+        """
+        if group_by not in TASK_SUMMARY_GROUP_KEYS:
+            raise ValueError(
+                f"Unsupported group key: {group_by!r} "
+                f"(allowed: {', '.join(TASK_SUMMARY_GROUP_KEYS)})"
+            )
+        if limit is not None and limit < 1:
+            raise ValueError("limit must be a positive integer")
+        get_key = (
+            self._get_coro_repr if group_by == "coro" else self._get_created_location
+        )
+        counter = collections.Counter(
+            get_key(task) for task in self._iter_running_tasks(filter_, persistent)
+        )
+
+        def _order(item: Tuple[str, int]) -> Tuple[int, str]:
+            return (-item[1], item[0])
+
+        if limit is None:
+            top = sorted(counter.items(), key=_order)
+        else:
+            top = heapq.nsmallest(limit, counter.items(), key=_order)
+        return TaskSummary(
+            group_by=group_by,
+            groups=[TaskGroupCount(key, count) for key, count in top],
+            total_tasks=sum(counter.values()),
+            total_groups=len(counter),
+        )
 
     @staticmethod
     def _terminated_task_sort_key(
