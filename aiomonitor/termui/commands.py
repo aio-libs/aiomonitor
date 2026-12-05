@@ -430,7 +430,7 @@ def do_ps(
     self: Monitor = ctx.obj
     stdout = _get_current_stdout()
     table_data: List[Tuple[str, str, str, str, str, str]] = [headers]
-    tasks = self.format_running_task_list(filter_, persistent)
+    tasks, _ = self.format_running_task_list(filter_, persistent)
     for task in tasks:
         table_data.append((
             task.task_id,
@@ -475,7 +475,7 @@ def do_ps_terminated(
     self: Monitor = ctx.obj
     stdout = _get_current_stdout()
     table_data: List[Tuple[str, str, str, str, str]] = [headers]
-    tasks = self.format_terminated_task_list(filter_, persistent)
+    tasks, _ = self.format_terminated_task_list(filter_, persistent)
     for task in tasks:
         table_data.append((
             task.task_id,

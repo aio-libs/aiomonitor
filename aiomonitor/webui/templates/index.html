@@ -15,7 +15,7 @@
         x-bind:class="'{{item.id}}' == 'running' ? 'bg-purple-100 text-purple-700' : 'bg-gray-100 text-gray-500'"
         hx-post="/api/task-count"
         hx-vals='{"task_type": "{{ item.id }}"}'
-        hx-trigger="load,every 2s"
+        hx-trigger="load, visibility"
         hx-swap="innerHTML"
         mustache-template="scalar-value"
       ></span>
@@ -49,16 +49,13 @@
           <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
         </svg>
       </div>
-      <input type="text" id="filter-keyword" placeholder="Coro/name filter"
+      <input type="text" id="filter-keyword" placeholder="Coro/name filter" value="{{ current_filter }}"
         class="inline-flex w-60 rounded-md border-0 py-1 pl-10 text-gray-900 ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6"
         hx-trigger="keyup changed delay:300ms"
         hx-target="#list-body"
         hx-post="/api/live-tasks"
         hx-swap="innerHTML"
-        hx-vals="js:{
-          persistent: Alpine.store('filters').persistent,
-          filter: document.getElementById('filter-keyword').value,
-        }"
+        hx-vals="js:taskListParams()"
         mustache-template="live-task-list"
       >
     </div>
@@ -80,6 +77,17 @@
       ></span>
     </button>
   </div>
+  <div class="flex items-center gap-x-3 py-2 px-2">
+    <button type="button" id="refresh-button"
+      class="rounded-md bg-indigo-600 px-2.5 py-1.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+      hx-trigger="click"
+      hx-target="#list-body"
+      hx-post="/api/live-tasks"
+      hx-swap="innerHTML"
+      hx-vals="js:taskListParams()"
+      mustache-template="live-task-list"
+    >Refresh</button>
+  </div>
 </div>
 <div class="px-4 sm:px-6 lg:px-8">
   <div class="mt-8 flow-root">
@@ -87,26 +95,59 @@
       <div class="inline-block min-w-full px-0 py-2 align-middle">
         <table class="min-w-full divide-y divide-gray-300">
           <thead>
-            <tr>
-              <th scope="col" class="py-2.5 pl-4 pr-3 text-left text-sm font-semibold text-gray-900 sm:pl-0">Task ID</th>
-              <th scope="col" class="px-1 py-2.5 text-left text-sm font-semibold text-gray-900">State</th>
-              <th scope="col" class="px-1 py-2.5 text-left text-sm font-semibold text-gray-900">Name</th>
-              <th scope="col" class="px-1 py-2.5 text-left text-sm font-semibold text-gray-900">Coroutine</th>
-              <th scope="col" class="px-1 py-2.5 text-left text-sm font-semibold text-gray-900">Created Loc.</th>
-              <th scope="col" class="px-1 py-2.5 text-left text-sm font-semibold text-gray-900">Since</th>
+            <tr x-data>
+              <th scope="col" class="py-2.5 pl-4 pr-3 text-left text-sm font-semibold text-gray-900 sm:pl-0">
+                <button type="button" onclick="toggleTaskSort('task_id')">
+                  Task ID
+                  <span x-show="$store.pagination.sort_by === 'task_id'"
+                    x-text="$store.pagination.sort_order === 'desc' ? '▼' : '▲'"></span>
+                </button>
+              </th>
+              <th scope="col" class="px-1 py-2.5 text-left text-sm font-semibold text-gray-900">
+                <button type="button" onclick="toggleTaskSort('state')">
+                  State
+                  <span x-show="$store.pagination.sort_by === 'state'"
+                    x-text="$store.pagination.sort_order === 'desc' ? '▼' : '▲'"></span>
+                </button>
+              </th>
+              <th scope="col" class="px-1 py-2.5 text-left text-sm font-semibold text-gray-900">
+                <button type="button" onclick="toggleTaskSort('name')">
+                  Name
+                  <span x-show="$store.pagination.sort_by === 'name'"
+                    x-text="$store.pagination.sort_order === 'desc' ? '▼' : '▲'"></span>
+                </button>
+              </th>
+              <th scope="col" class="px-1 py-2.5 text-left text-sm font-semibold text-gray-900">
+                <button type="button" onclick="toggleTaskSort('coro')">
+                  Coroutine
+                  <span x-show="$store.pagination.sort_by === 'coro'"
+                    x-text="$store.pagination.sort_order === 'desc' ? '▼' : '▲'"></span>
+                </button>
+              </th>
+              <th scope="col" class="px-1 py-2.5 text-left text-sm font-semibold text-gray-900">
+                <button type="button" onclick="toggleTaskSort('created_location')">
+                  Created Loc.
+                  <span x-show="$store.pagination.sort_by === 'created_location'"
+                    x-text="$store.pagination.sort_order === 'desc' ? '▼' : '▲'"></span>
+                </button>
+              </th>
+              <th scope="col" class="px-1 py-2.5 text-left text-sm font-semibold text-gray-900">
+                <button type="button" onclick="toggleTaskSort('since')">
+                  Since
+                  <span x-show="$store.pagination.sort_by === 'since'"
+                    x-text="$store.pagination.sort_order === 'desc' ? '▼' : '▲'"></span>
+                </button>
+              </th>
               <th scope="col" class="relative py-3.5 pl-3 pr-4 sm:pr-0">
                 <span class="sr-only">Action</span>
               </th>
             </tr>
           </thead>
           <tbody id="list-body" class="divide-y divide-gray-200"
-            hx-trigger="load,every 2s,refresh from:body"
+            hx-trigger="load,refresh from:body"
             hx-post="/api/live-tasks"
             hx-swap="innerHTML"
-            hx-vals="js:{
-              persistent: Alpine.store('filters').persistent,
-              filter: document.getElementById('filter-keyword').value,
-            }"
+            hx-vals="js:taskListParams()"
             mustache-template="live-task-list"
           >
           </tbody>
@@ -147,6 +188,21 @@
   </td>
 </tr>
 {{/ tasks}}
+{{# next_cursor }}
+<tr>
+  <td colspan="7" class="text-center">
+    <button
+      type="button"
+      class="w-full text-center"
+      hx-post="/api/live-tasks"
+      hx-vals='js:taskListParams({cursor: "{{ next_cursor }}"})'
+      hx-target="closest tr"
+      hx-swap="outerHTML"
+      mustache-template="live-task-list"
+    >Load More</button>
+  </td>
+</tr>
+{{/ next_cursor }}
 </template>
 {% endraw %}
 
@@ -160,16 +216,13 @@
           <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
         </svg>
       </div>
-      <input type="text" id="filter-keyword" placeholder="Coro/name filter"
+      <input type="text" id="filter-keyword" placeholder="Coro/name filter" value="{{ current_filter }}"
         class="inline-flex w-60 rounded-md border-0 py-1 pl-10 text-gray-900 ring-1 ring-inset ring-gray-300 placeholder:text-gray-400 focus:ring-2 focus:ring-inset focus:ring-indigo-600 sm:text-sm sm:leading-6"
         hx-trigger="keyup changed delay:300ms"
         hx-target="#list-body"
         hx-post="/api/terminated-tasks"
         hx-swap="innerHTML"
-        hx-vals="js:{
-          persistent: Alpine.store('filters').persistent,
-          filter: document.getElementById('filter-keyword').value,
-        }"
+        hx-vals="js:taskListParams()"
         mustache-template="terminated-task-list"
       >
     </div>
@@ -191,6 +244,17 @@
       ></span>
     </button>
   </div>
+  <div class="flex items-center gap-x-3 py-2 px-2">
+    <button type="button" id="refresh-button"
+      class="rounded-md bg-indigo-600 px-2.5 py-1.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+      hx-trigger="click"
+      hx-target="#list-body"
+      hx-post="/api/terminated-tasks"
+      hx-swap="innerHTML"
+      hx-vals="js:taskListParams()"
+      mustache-template="terminated-task-list"
+    >Refresh</button>
+  </div>
 </div>
 <div class="px-4 sm:px-6 lg:px-8">
   <div class="mt-8 flow-root">
@@ -210,13 +274,10 @@
             </tr>
           </thead>
           <tbody id="list-body" class="divide-y divide-gray-200"
-            hx-trigger="load,every 2s,refresh from:body"
+            hx-trigger="load,refresh from:body"
             hx-post="/api/terminated-tasks"
             hx-swap="innerHTML"
-            hx-vals="js:{
-              persistent: Alpine.store('filters').persistent,
-              filter: document.getElementById('filter-keyword').value,
-            }"
+            hx-vals="js:taskListParams()"
             mustache-template="terminated-task-list"
           >
           </tbody>
@@ -244,15 +305,70 @@
   </td>
 </tr>
 {{/ tasks}}
+{{# next_cursor }}
+<tr>
+  <td colspan="7" class="text-center">
+    <button
+      type="button"
+      class="w-full text-center"
+      hx-post="/api/terminated-tasks"
+      hx-vals='js:taskListParams({cursor: "{{ next_cursor }}"})'
+      hx-target="closest tr"
+      hx-swap="outerHTML"
+      mustache-template="terminated-task-list"
+    >Load More</button>
+  </td>
+</tr>
+{{/ next_cursor }}
 </template>
 {% endraw %}
 {% endif %}
 <script type="text/javascript">
+  const taskListDefaults = {
+    filter: {{ current_filter | tojson }},
+    persistent: {{ current_persistent | tojson }},
+    limit: {{ current_limit | tojson }},
+    sort_by: {{ (current_sort_by or "") | tojson }},
+    sort_order: {{ (current_sort_order or "") | tojson }},
+  };
+  // htmx may fire the initial "load" trigger before Alpine initializes the stores,
+  // so fall back to the page defaults in that case.
+  function taskListParams(extra) {
+    const filters = (window.Alpine && Alpine.store("filters")) || taskListDefaults;
+    const pagination = (window.Alpine && Alpine.store("pagination")) || taskListDefaults;
+    const keyword = document.getElementById("filter-keyword");
+    const params = {
+      filter: keyword ? keyword.value : filters.filter,
+      persistent: filters.persistent,
+      limit: pagination.limit,
+    };
+    if (pagination.sort_by) {
+      params.sort_by = pagination.sort_by;
+      params.sort_order = pagination.sort_order || "asc";
+    }
+    return Object.assign(params, extra || {});
+  }
+  function toggleTaskSort(key) {
+    const pagination = Alpine.store("pagination");
+    pagination.sort_order = (pagination.sort_by === key && pagination.sort_order !== "desc") ? "desc" : "asc";
+    pagination.sort_by = key;
+    htmx.trigger(document.getElementById("list-body"), "refresh", {});
+  }
   document.addEventListener("alpine:init", () => {
-    Alpine.store("filters", {
-      persistent: false,
+    Alpine.store("pagination", {
+      limit: taskListDefaults.limit,
+      sort_by: taskListDefaults.sort_by,
+      sort_order: taskListDefaults.sort_order,
     });
-    console.log("init filters")
+    Alpine.store("filters", {
+      filter: taskListDefaults.filter,
+      persistent: taskListDefaults.persistent,
+    });
   });
 </script>
 {% endblock %}
+
+
+<template id="scalar-value">
+{{ value }}
+</template>

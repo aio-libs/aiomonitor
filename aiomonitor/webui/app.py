@@ -5,7 +5,7 @@ import dataclasses
 import sys
 from importlib.metadata import version
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, Mapping, Tuple
+from typing import TYPE_CHECKING, Dict, Literal, Mapping, Tuple
 
 if sys.version_info >= (3, 11):
     from enum import StrEnum
@@ -14,9 +14,10 @@ else:
 
 from aiohttp import web
 from jinja2 import Environment, PackageLoader, select_autoescape
-from pydantic import Field
+from pydantic import Field, field_validator
 
-from .utils import APIParams, check_params
+from ..types import LIVE_TASK_SORT_KEYS, TERMINATED_TASK_SORT_KEYS
+from .utils import APIParams, check_params, invalid_params_error
 
 if TYPE_CHECKING:
     from ..monitor import Monitor
@@ -44,6 +45,27 @@ class TaskIdParams(APIParams):
 class ListFilterParams(APIParams):
     filter: str = Field(default="")
     persistent: bool = Field(default=False)
+    limit: int = Field(default=10, gt=0)
+    cursor: str | None = Field(default=None)
+    # The sort key is validated by the monitor depending on the task type.
+    sort_by: str | None = Field(default=None)
+    sort_order: Literal["asc", "desc", ""] | None = Field(default=None)
+
+
+class DashboardPageParams(APIParams):
+    task_type: TaskTypes = Field(default=TaskTypes.RUNNING)
+    filter: str = Field(default="")
+    persistent: bool = Field(default=False)
+    limit: int = Field(default=10, gt=0)
+    sort_by: str | None = Field(default=None)
+    sort_order: Literal["asc", "desc", ""] | None = Field(default=None)
+
+    @field_validator("sort_by")
+    @classmethod
+    def _check_sort_by(cls, value: str | None) -> str | None:
+        if value not in (None, "", *LIVE_TASK_SORT_KEYS, *TERMINATED_TASK_SORT_KEYS):
+            raise ValueError(f"unsupported sort key: {value!r}")
+        return value
 
 
 @dataclasses.dataclass
@@ -86,7 +108,7 @@ async def show_list_page(request: web.Request) -> web.Response:
     ctx: WebUIContext = request.app[ctx_key]
     nav_info, nav_items = get_navigation_info(request.path)
     template = ctx.jenv.get_template("index.html")
-    async with check_params(request, TaskTypeParams) as params:
+    async with check_params(request, DashboardPageParams) as params:
         output = template.render(
             navigation=nav_items,
             page={
@@ -98,6 +120,11 @@ async def show_list_page(request: web.Request) -> web.Response:
                 {"id": TaskTypes.TERMINATED, "title": "Terminated"},
             ],
             readonly=ctx.monitor._readonly,
+            current_filter=params.filter,
+            current_persistent=params.persistent,
+            current_limit=params.limit,
+            current_sort_by=params.sort_by,
+            current_sort_order=params.sort_order,
         )
         return web.Response(body=output, content_type="text/html")
 
@@ -162,10 +189,18 @@ async def get_task_count(request: web.Request) -> web.Response:
 async def get_live_task_list(request: web.Request) -> web.Response:
     ctx: WebUIContext = request.app[ctx_key]
     async with check_params(request, ListFilterParams) as params:
-        tasks = ctx.monitor.format_running_task_list(
-            params.filter,
-            params.persistent,
-        )
+        try:
+            tasks, next_cursor = ctx.monitor.format_running_task_list(
+                params.filter,
+                params.persistent,
+                limit=params.limit,
+                cursor=params.cursor or None,
+                sort_by=params.sort_by or None,
+                sort_order=params.sort_order or None,
+            )
+        except ValueError as e:
+            raise invalid_params_error(str(e)) from None
+
         return web.json_response(
             data={
                 "tasks": [
@@ -179,7 +214,8 @@ async def get_live_task_list(request: web.Request) -> web.Response:
                         "is_root": t.created_location == "-",
                     }
                     for t in tasks
-                ]
+                ],
+                "next_cursor": next_cursor,
             }
         )
 
@@ -187,10 +223,18 @@ async def get_live_task_list(request: web.Request) -> web.Response:
 async def get_terminated_task_list(request: web.Request) -> web.Response:
     ctx: WebUIContext = request.app[ctx_key]
     async with check_params(request, ListFilterParams) as params:
-        tasks = ctx.monitor.format_terminated_task_list(
-            params.filter,
-            params.persistent,
-        )
+        try:
+            tasks, next_cursor = ctx.monitor.format_terminated_task_list(
+                params.filter,
+                params.persistent,
+                limit=params.limit,
+                cursor=params.cursor or None,
+                sort_by=params.sort_by or None,
+                sort_order=params.sort_order or None,
+            )
+        except ValueError as e:
+            raise invalid_params_error(str(e)) from None
+
         return web.json_response(
             data={
                 "tasks": [
@@ -202,7 +246,8 @@ async def get_terminated_task_list(request: web.Request) -> web.Response:
                         "terminated_since": t.terminated_since,
                     }
                     for t in tasks
-                ]
+                ],
+                "next_cursor": next_cursor,
             }
         )
 

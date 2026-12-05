@@ -13,6 +13,13 @@ class APIParams(BaseModel):
 T_APIParams = TypeVar("T_APIParams", bound=APIParams)
 
 
+def invalid_params_error(detail: str) -> web.HTTPBadRequest:
+    return web.HTTPBadRequest(
+        content_type="application/json",
+        body=json.dumps({"msg": "Invalid parameters", "detail": detail}),
+    )
+
+
 @actxmgr
 async def check_params(
     request: web.Request,
@@ -32,12 +39,12 @@ async def check_params(
             message = error["msg"]
             error_messages.append(f"{field}: {message}")
         detail = "\n".join(error_messages)
-        raise web.HTTPBadRequest(
-            content_type="application/json",
-            body=json.dumps({"msg": "Invalid parameters", "detail": detail}),
-        ) from None
+        raise invalid_params_error(detail) from None
     try:
         yield params
+    except web.HTTPException:
+        # Let the handler respond with its own HTTP error (e.g., 400).
+        raise
     except Exception as e:
         raise web.HTTPInternalServerError(
             content_type="application/json",
