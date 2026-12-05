@@ -18,6 +18,7 @@ from types import TracebackType
 from typing import (
     Any,
     Awaitable,
+    Callable,
     Coroutine,
     Dict,
     Final,
@@ -25,6 +26,7 @@ from typing import (
     List,
     Optional,
     Sequence,
+    Tuple,
     Type,
     TypeVar,
     cast,
@@ -35,9 +37,12 @@ from aiohttp import web
 from prompt_toolkit.contrib.telnet.server import TelnetServer
 
 from .exceptions import MissingTask
+from .pagination import Cursor, SortKey, paginate, resolve_sort
 from .task import TracedTask, persistent_coro
 from .termui.commands import interact
 from .types import (
+    LIVE_TASK_SORT_KEYS,
+    TERMINATED_TASK_SORT_KEYS,
     CancellationChain,
     FormatItemTypes,
     FormattedLiveTaskInfo,
@@ -234,86 +239,203 @@ class Monitor:
             self._ui_thread.join()
             self._closed = True
 
+    def _get_coro_repr(self, task: asyncio.Task[Any]) -> str:
+        if isinstance(task, TracedTask):
+            if task._coro_repr is None:
+                task._coro_repr = _format_coroutine(task._orig_coro).partition(" ")[0]
+            return task._coro_repr
+        return _format_coroutine(task.get_coro()).partition(" ")[0]
+
+    def _get_created_location(self, task: asyncio.Task[Any]) -> str:
+        # Some values are masked as "-" when they are unavailable
+        # if it's the root task/coro or if the task factory is not applied.
+        if isinstance(task, TracedTask) and task._created_location is not None:
+            return task._created_location
+        creation_stack = self._created_tracebacks.get(task)
+        if not creation_stack:
+            # Don't memoize it because the creation stack may be recorded later.
+            return "-"
+        creation_stack = _filter_stack(creation_stack)
+        fn = _format_filename(creation_stack[-1].filename)
+        lineno = creation_stack[-1].lineno
+        created_location = f"{fn}:{lineno}"
+        if isinstance(task, TracedTask):
+            task._created_location = created_location
+        return created_location
+
+    def _live_task_sort_key(
+        self,
+        sort_by: str,
+    ) -> Callable[[asyncio.Task[Any]], SortKey]:
+        # All keys end with the task ID to make them unique for keyset pagination.
+        if sort_by == "task_id":
+            return lambda task: (id(task),)
+        if sort_by == "state":
+            return lambda task: (task._state, id(task))
+        if sort_by == "name":
+            return lambda task: (task.get_name(), id(task))
+        if sort_by == "coro":
+            return lambda task: (self._get_coro_repr(task), id(task))
+        if sort_by == "created_location":
+            return lambda task: (self._get_created_location(task), id(task))
+        if sort_by == "since":
+            # Ascending "since" means the most recently started first.
+            # Tasks without the start time are placed at the end.
+            def _since_key(task: asyncio.Task[Any]) -> SortKey:
+                started_at = getattr(task, "_started_at", None)
+                if started_at is None:
+                    return (1, 0.0, id(task))
+                return (0, -started_at, id(task))
+
+            return _since_key
+        raise ValueError(f"Unsupported sort key: {sort_by!r}")
+
     def format_running_task_list(
-        self, filter_: str, persistent: bool
-    ) -> Sequence[FormattedLiveTaskInfo]:
-        all_running_tasks = asyncio.all_tasks(loop=self._monitored_loop)
-        tasks = []
-        for task in sorted(all_running_tasks, key=id):
-            taskid = str(id(task))
-            if isinstance(task, TracedTask):
-                coro_repr = _format_coroutine(task._orig_coro).partition(" ")[0]
-                if persistent and task._orig_coro not in persistent_coro:
-                    continue
-            else:
-                coro_repr = _format_coroutine(task.get_coro()).partition(" ")[0]
-                if persistent:
-                    # untracked tasks should be skipped when showing persistent ones only
-                    continue
-            if filter_ and (
-                filter_ not in coro_repr and filter_ not in task.get_name()
-            ):
-                continue
-            creation_stack = self._created_tracebacks.get(task)
-            # Some values are masked as "-" when they are unavailable
-            # if it's the root task/coro or if the task factory is not applied.
-            if not creation_stack:
-                created_location = "-"
-            else:
-                creation_stack = _filter_stack(creation_stack)
-                fn = _format_filename(creation_stack[-1].filename)
-                lineno = creation_stack[-1].lineno
-                created_location = f"{fn}:{lineno}"
-            if isinstance(task, TracedTask):
-                running_since = _format_timedelta(
-                    timedelta(
-                        seconds=(time.perf_counter() - task._started_at),
-                    )
+        self,
+        filter_: str,
+        persistent: bool,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+        sort_by: str | None = None,
+        sort_order: str | None = None,
+    ) -> Tuple[Sequence[FormattedLiveTaskInfo], str | None]:
+        """
+        Returns a page of the running tasks and the cursor for the next page
+        (None if it is the last page).  Only the selected page is formatted.
+
+        :raises ValueError: if the sort spec or the cursor is invalid.
+        """
+        sort_by, sort_order, after = resolve_sort(
+            cursor=cursor,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            allowed_keys=LIVE_TASK_SORT_KEYS,
+            default_key="task_id",
+        )
+
+        def _match(task: asyncio.Task[Any]) -> bool:
+            if persistent:
+                # untracked tasks should be skipped when showing persistent ones only
+                if not isinstance(task, TracedTask):
+                    return False
+                if task._orig_coro not in persistent_coro:
+                    return False
+            if filter_:
+                return filter_ in task.get_name() or filter_ in self._get_coro_repr(
+                    task
                 )
+            return True
+
+        all_running_tasks = asyncio.all_tasks(loop=self._monitored_loop)
+        sort_key = self._live_task_sort_key(sort_by)
+        page, last_key = paginate(
+            filter(_match, all_running_tasks),
+            sort_key,
+            limit=limit,
+            descending=(sort_order == "desc"),
+            after=after,
+        )
+        now = time.perf_counter()
+        tasks = []
+        for task in page:
+            started_at = getattr(task, "_started_at", None)
+            if started_at is not None:
+                running_since = _format_timedelta(timedelta(seconds=now - started_at))
             else:
                 running_since = "-"
             tasks.append(
                 FormattedLiveTaskInfo(
-                    taskid,
+                    str(id(task)),
                     task._state,
                     task.get_name(),
-                    coro_repr,
-                    created_location,
+                    self._get_coro_repr(task),
+                    self._get_created_location(task),
                     running_since,
                 )
             )
-        return tasks
+        next_cursor = (
+            Cursor(sort_by, sort_order, last_key).encode()
+            if last_key is not None
+            else None
+        )
+        return tasks, next_cursor
+
+    @staticmethod
+    def _terminated_task_sort_key(
+        sort_by: str,
+    ) -> Callable[[TerminatedTaskInfo], SortKey]:
+        # All keys end with the task ID to make them unique for keyset pagination.
+        if sort_by == "task_id":
+            return lambda item: (item.id,)
+        if sort_by == "name":
+            return lambda item: (item.name, item.id)
+        if sort_by == "coro":
+            return lambda item: (item.coro, item.id)
+        if sort_by == "started_since":
+            # Ascending "since" means the most recent one first.
+            return lambda item: (-item.started_at, item.id)
+        if sort_by == "terminated_since":
+            return lambda item: (-item.terminated_at, item.id)
+        raise ValueError(f"Unsupported sort key: {sort_by!r}")
 
     def format_terminated_task_list(
-        self, filter_: str, persistent: bool
-    ) -> Sequence[FormattedTerminatedTaskInfo]:
-        terminated_tasks = self._terminated_tasks.values()
-        tasks = []
-        for item in sorted(
-            terminated_tasks,
-            key=lambda info: info.terminated_at,
-            reverse=True,
-        ):
+        self,
+        filter_: str,
+        persistent: bool,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+        sort_by: str | None = None,
+        sort_order: str | None = None,
+    ) -> Tuple[Sequence[FormattedTerminatedTaskInfo], str | None]:
+        """
+        Returns a page of the terminated tasks and the cursor for the next page
+        (None if it is the last page).  The default order is the most recently
+        terminated first.
+
+        :raises ValueError: if the sort spec or the cursor is invalid.
+        """
+        sort_by, sort_order, after = resolve_sort(
+            cursor=cursor,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            allowed_keys=TERMINATED_TASK_SORT_KEYS,
+            default_key="terminated_since",
+        )
+
+        def _match(item: TerminatedTaskInfo) -> bool:
             if persistent and not item.persistent:
-                continue
+                return False
             if filter_ and (filter_ not in item.coro and filter_ not in item.name):
-                continue
-            started_since = _format_timedelta(
-                timedelta(seconds=time.perf_counter() - item.started_at)
+                return False
+            return True
+
+        sort_key = self._terminated_task_sort_key(sort_by)
+        page, last_key = paginate(
+            filter(_match, self._terminated_tasks.values()),
+            sort_key,
+            limit=limit,
+            descending=(sort_order == "desc"),
+            after=after,
+        )
+        now = time.perf_counter()
+        tasks = [
+            FormattedTerminatedTaskInfo(
+                str(item.id),
+                item.name,
+                item.coro,
+                _format_timedelta(timedelta(seconds=now - item.started_at)),
+                _format_timedelta(timedelta(seconds=now - item.terminated_at)),
             )
-            terminated_since = _format_timedelta(
-                timedelta(seconds=time.perf_counter() - item.terminated_at)
-            )
-            tasks.append(
-                FormattedTerminatedTaskInfo(
-                    str(item.id),
-                    item.name,
-                    item.coro,
-                    started_since,
-                    terminated_since,
-                )
-            )
-        return tasks
+            for item in page
+        ]
+        next_cursor = (
+            Cursor(sort_by, sort_order, last_key).encode()
+            if last_key is not None
+            else None
+        )
+        return tasks, next_cursor
 
     async def cancel_monitored_task(self, task_id: str | int) -> str:
         task_id_ = int(task_id)
