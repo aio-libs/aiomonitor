@@ -438,6 +438,59 @@ def do_ps(
     stdout.flush()
 
 
+@monitor_cli.command(name="ps-summary", aliases=["psu"])
+@click.option("-f", "--filter", "filter_", help="filter by coroutine or task name")
+@click.option("-p", "--persistent", is_flag=True, help="show only persistent tasks")
+@click.option(
+    "-g",
+    "--group-by",
+    type=click.Choice(["coro", "location"]),
+    default="coro",
+    show_default=True,
+    help="group by the coroutine or the created location",
+)
+@click.option(
+    "-n",
+    "--limit",
+    type=click.IntRange(min=1),
+    default=20,
+    show_default=True,
+    help="show only the top N groups",
+)
+@custom_help_option
+@auto_command_done
+def do_ps_summary(
+    ctx: click.Context,
+    filter_: str,
+    persistent: bool,
+    group_by: str,
+    limit: int,
+) -> None:
+    """Show the number of running tasks per coroutine or created location"""
+    self: Monitor = ctx.obj
+    stdout = _get_current_stdout()
+    summary = self.summarize_running_tasks(
+        filter_,
+        persistent,
+        group_by="coro" if group_by == "coro" else "created_location",
+        limit=limit,
+    )
+    headers = ("Count", "Coroutine" if group_by == "coro" else "Created Location")
+    table_data: List[Tuple[str, str]] = [headers]
+    for group in summary.groups:
+        table_data.append((str(group.count), group.key))
+    table = AsciiTable(table_data)
+    table.inner_row_border = False
+    table.inner_column_border = False
+    stdout.write(
+        f"{summary.total_tasks} tasks running in {summary.total_groups} groups"
+        f" (showing top {len(summary.groups)} groups)\n"
+    )
+    stdout.write(table.table)
+    stdout.write("\n")
+    stdout.flush()
+
+
 @monitor_cli.command(name="ps-terminated", aliases=["pt", "pst"])
 @click.option("-f", "--filter", "filter_", help="filter by coroutine or task name")
 @click.option("-p", "--persistent", is_flag=True, help="show only persistent tasks")
