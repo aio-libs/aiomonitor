@@ -133,14 +133,14 @@ class TestRunner:
                 text=True,
             )
 
-            # Wait for HTTP server to be ready (port 8090)
-            print("Waiting for HTTP server on port 8090...")
+            # Wait for the sample HTTP server to be ready (port 8090)
+            print("Waiting for a sample HTTP server on port 8090...")
             if not self.wait_for_port("localhost", 8090, self.timeout):
                 print(f"Timeout waiting for port 8090 after {self.timeout}s")
                 return 1
 
-            # Wait for monitor port to be ready
-            print(f"Waiting for monitor port {host}:{port}...")
+            # Wait for monitor webui port to be ready
+            print(f"Waiting for the monitor webui port {host}:{port}...")
             if not self.wait_for_port(host, port, self.timeout):
                 print(f"Timeout waiting for port {host}:{port} after {self.timeout}s")
                 return 1
