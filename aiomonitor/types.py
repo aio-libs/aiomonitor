@@ -3,7 +3,7 @@ from __future__ import annotations
 import sys
 import traceback
 from dataclasses import dataclass
-from typing import List, NamedTuple, Optional
+from typing import List, NamedTuple, Optional, Sequence
 
 if sys.version_info >= (3, 11):
     from enum import StrEnum
@@ -23,6 +23,9 @@ TERMINATED_TASK_SORT_KEYS = (
     "terminated_since",
 )
 
+# The keys to group the running tasks in their summary.
+TASK_SUMMARY_GROUP_KEYS = ("coro", "created_location")
+
 
 @dataclass
 class FormattedLiveTaskInfo:
@@ -41,6 +44,20 @@ class FormattedTerminatedTaskInfo:
     coro: str
     started_since: str
     terminated_since: str
+
+
+@dataclass
+class TaskGroupCount:
+    key: str
+    count: int
+
+
+@dataclass
+class TaskSummary:
+    group_by: str
+    groups: Sequence[TaskGroupCount]
+    total_tasks: int
+    total_groups: int
 
 
 class FormatItemTypes(StrEnum):
