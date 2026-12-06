@@ -364,8 +364,11 @@ async def test_readonly_cancel_termui(readonly_monitor: Monitor) -> None:
 async def test_readonly_simple_termui_commands(
     readonly_monitor: Monitor, command: list[str]
 ) -> None:
-    resp = await invoke_command(readonly_monitor, command)
+    # Mock os.kill so that a regression cannot send a real signal to pytest.
+    with unittest.mock.patch("aiomonitor.termui.commands.os.kill") as mock_kill:
+        resp = await invoke_command(readonly_monitor, command)
     assert "not available in read-only mode" in resp
+    mock_kill.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -409,6 +412,5 @@ async def test_webui_cancel_allowed_when_not_readonly(monitor: Monitor) -> None:
     app = await init_webui(monitor)
     async with TestClient(TestServer(app)) as client:
         resp = await client.delete("/api/task", params={"task_id": "123"})
-        # Should not be 403 (will be 500 since cancel_monitored_task
-        # runs on a different loop and the task ID is invalid)
-        assert resp.status != 403
+        # The request reaches cancel_monitored_task(), which rejects the unknown ID.
+        assert resp.status == 404
