@@ -11,14 +11,14 @@ import pytest
 from aiomonitor import Monitor
 
 
-def make_monitor(unused_port, *, telemetry_enabled: bool) -> Monitor:
+def make_monitor(unused_port, **kwargs) -> Monitor:
     return Monitor(
         asyncio.get_running_loop(),
         termui_port=unused_port(),
         webui_port=unused_port(),
         telemetry_port=unused_port(),
-        telemetry_enabled=telemetry_enabled,
         console_enabled=False,
+        **kwargs,
     )
 
 
@@ -44,8 +44,11 @@ async def test_prometheus_exporter(unused_port) -> None:
 
 
 @pytest.mark.asyncio
-async def test_telemetry_disabled(unused_port) -> None:
-    with make_monitor(unused_port, telemetry_enabled=False) as mon:
+@pytest.mark.parametrize(
+    "kwargs", [{}, {"telemetry_enabled": False}], ids=["default", "explicit"]
+)
+async def test_telemetry_disabled(unused_port, kwargs) -> None:
+    with make_monitor(unused_port, **kwargs) as mon:
         url = f"http://127.0.0.1:{mon._telemetry_port}/prometheus"
         async with aiohttp.ClientSession() as client:
             with pytest.raises(aiohttp.ClientConnectorError):

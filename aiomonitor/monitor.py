@@ -126,7 +126,7 @@ class Monitor:
         console_port: int = CONSOLE_PORT,
         console_enabled: bool = True,
         telemetry_port: int = TELEMETRY_PORT,
-        telemetry_enabled: bool = True,
+        telemetry_enabled: bool = False,
         hook_task_factory: bool = False,
         max_termination_history: int = 1000,
         locals: Optional[Dict[str, Any]] = None,
@@ -674,7 +674,7 @@ def start_monitor(
     webui_port: int = MONITOR_WEBUI_PORT,
     telemetry_port: int = TELEMETRY_PORT,
     console_enabled: bool = True,
-    telemetry_enabled: bool = True,
+    telemetry_enabled: bool = False,
     hook_task_factory: bool = False,
     max_termination_history: Optional[int] = None,
     locals: Optional[Dict[str, Any]] = None,
@@ -697,7 +697,7 @@ def start_monitor(
         environment
     :param int telemetry_port: telemetry service port, by default 20104
     :param bool telemetry_enabled: flag indicates if the telemetry service
-        (a Prometheus exporter at ``/prometheus``) is started.
+        (a Prometheus exporter at ``/prometheus``) is started, by default False
     :param bool readonly: when True, refuses operations that change the
         monitored application: task cancellation, sending signals, and the
         Python console.  Inspection stays available to anyone who can reach
