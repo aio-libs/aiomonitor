@@ -17,21 +17,37 @@ from typing import List, Optional
 
 
 class TestRunner:
-    def __init__(self, delay: float = 0.0, timeout: float = 30.0):
+    def __init__(
+        self,
+        delay: float = 0.0,
+        timeout: float = 30.0,
+        request_timeout: float = 10.0,
+    ):
         self.delay = delay
         self.timeout = timeout
+        self.request_timeout = request_timeout
         self.demo_process: Optional[subprocess.Popen] = None
         self.cleanup_done = False
 
+    @staticmethod
+    def is_port_open(host: str, port: int) -> bool:
+        """Check whether something is already listening on the port."""
+        try:
+            with socket.create_connection((host, port), timeout=1):
+                return True
+        except OSError:
+            return False
+
     def wait_for_port(self, host: str, port: int, timeout: float = 30.0) -> bool:
-        """Wait for a port to become connectable."""
+        """Wait for a port to become connectable while the demo is running."""
         start_time = time.time()
         while time.time() - start_time < timeout:
-            try:
-                with socket.create_connection((host, port), timeout=1):
-                    return True
-            except (socket.error, OSError):
-                time.sleep(0.1)
+            if self.demo_process is not None and self.demo_process.poll() is not None:
+                print(f"demo.py exited early with code {self.demo_process.returncode}")
+                return False
+            if self.is_port_open(host, port):
+                return True
+            time.sleep(0.1)
         return False
 
     def cleanup(self):
@@ -67,7 +83,16 @@ class TestRunner:
         data: Optional[str] = None,
     ) -> tuple[int, str]:
         """Run HTTP request using curl."""
-        cmd = ["curl", "-s", "-w", "%{http_code}", "-X", method.upper()]
+        cmd = [
+            "curl",
+            "-sS",
+            "--max-time",
+            str(self.request_timeout),
+            "-w",
+            "%{http_code}",
+            "-X",
+            method.upper(),
+        ]
 
         if headers:
             for header in headers:
@@ -79,7 +104,11 @@ class TestRunner:
         cmd.append(url)
 
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            result = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=self.request_timeout + 5
+            )
+            if result.returncode != 0:
+                return 0, f"Curl error: {result.stderr.strip()}"
 
             # curl -w "%{http_code}" puts the status code at the end
             output = result.stdout
@@ -125,13 +154,18 @@ class TestRunner:
                 print(f"Error: demo.py not found at {demo_path}")
                 return 1
 
+            # Refuse to run against a demo that is already running.
+            for check_host, check_port in (("localhost", 8090), (host, port)):
+                if self.is_port_open(check_host, check_port):
+                    print(
+                        f"Error: {check_host}:{check_port} is already in use;"
+                        " stop the running demo first"
+                    )
+                    return 1
+
             print(f"Starting demo.py from {demo_path}")
-            self.demo_process = subprocess.Popen(
-                [sys.executable, str(demo_path)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            # Let the demo write to our stdout/stderr so startup errors are visible.
+            self.demo_process = subprocess.Popen([sys.executable, str(demo_path)])
 
             # Wait for the sample HTTP server to be ready (port 8090)
             print("Waiting for a sample HTTP server on port 8090...")
@@ -163,6 +197,9 @@ class TestRunner:
             print("Response Body:")
             print(response_body)
 
+            if status_code == 0:
+                print("Error: the request failed")
+                return 1
             return 0
 
         except Exception as e:
@@ -218,10 +255,20 @@ def main():
         default=30.0,
         help="Timeout in seconds for port availability (default: 30)",
     )
+    parser.add_argument(
+        "--request-timeout",
+        type=float,
+        default=10.0,
+        help="Timeout in seconds for the HTTP request (default: 10)",
+    )
 
     args = parser.parse_args()
 
-    runner = TestRunner(delay=args.delay, timeout=args.timeout)
+    runner = TestRunner(
+        delay=args.delay,
+        timeout=args.timeout,
+        request_timeout=args.request_timeout,
+    )
     return runner.run_test(
         method=args.method,
         url=args.url,
