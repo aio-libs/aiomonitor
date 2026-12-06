@@ -30,6 +30,11 @@ P = ParamSpec("P")
 class TracedTask(asyncio.Task):
     _orig_coro: Coroutine[Any, Any, Any]
     _termination_stack: Optional[List[traceback.FrameSummary]]
+    # Memoized display values computed on demand by the monitor UI thread.
+    # They are class-level defaults because the UI thread may observe the task
+    # before its __init__() finishes.
+    _coro_repr: Optional[str] = None
+    _created_location: Optional[str] = None
 
     def __init__(
         self,
