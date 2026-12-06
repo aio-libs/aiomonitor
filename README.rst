@@ -71,6 +71,46 @@ or the included python client::
     $ python -m aiomonitor.cli
 
 
+Usage conditions
+----------------
+
+``aiomonitor`` is a debugging and monitoring tool for developers and operators
+on a trusted internal network.  It has no authentication or access control:
+
+* Anyone who can reach the terminal UI port (20101) can cancel tasks, send
+  signals to the process, and open a Python console (20103) that runs
+  arbitrary code inside your application.
+* Anyone who can reach the web UI port (20102) can read task names, stack
+  traces, and source locations, and can cancel tasks.
+
+All servers listen on ``127.0.0.1`` by default.  If you bind them to another
+address (e.g., ``start_monitor(loop, host="0.0.0.0")``) to reach them from
+other machines, make sure that only trusted networks can reach these ports,
+for example with a firewall, a VPN, an SSH tunnel, or ``kubectl port-forward``.
+Never expose them to the internet.
+
+The web UI does not validate ``Host`` and ``Origin`` headers yet, so a
+malicious web page opened in an operator's browser may reach it through DNS
+rebinding (`#478 <https://github.com/aio-libs/aiomonitor/issues/478>`_).
+
+Read-only mode
+~~~~~~~~~~~~~~
+
+To keep the monitor observable while preventing accidental changes to the
+running application, pass ``readonly=True``:
+
+.. code:: python
+
+    with aiomonitor.start_monitor(loop, readonly=True):
+        ...
+
+In read-only mode the ``cancel``, ``signal``, and ``console`` commands and
+task cancellation in the web UI are refused, while inspection such as ``ps``,
+``where``, and the web UI task lists keeps working.  Read-only mode guards
+against mistakes by people who already have access; it is not access control,
+so the usage conditions above still apply.
+
+
 Tutorial
 --------
 
