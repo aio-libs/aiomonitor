@@ -124,6 +124,7 @@ class Monitor:
         hook_task_factory: bool = False,
         max_termination_history: int = 1000,
         locals: Optional[Dict[str, Any]] = None,
+        readonly: bool = False,
     ) -> None:
         self._monitored_loop = loop or asyncio.get_running_loop()
         self._host = host
@@ -145,6 +146,8 @@ class Monitor:
                 "wport": webui_port,
             },
         )
+
+        self._readonly = readonly
 
         self._closed = False
         self._started = False
@@ -316,6 +319,8 @@ class Monitor:
         return tasks
 
     async def cancel_monitored_task(self, task_id: str | int) -> str:
+        if self._readonly:
+            raise PermissionError("Cannot cancel tasks in read-only mode")
         task_id_ = int(task_id)
         task = task_by_id(task_id_, self._monitored_loop)
         if task is not None:
@@ -638,12 +643,15 @@ def start_monitor(
     hook_task_factory: bool = False,
     max_termination_history: Optional[int] = None,
     locals: Optional[Dict[str, Any]] = None,
+    readonly: bool = False,
 ) -> Monitor:
     """
     Factory function, creates instance of :class:`Monitor` and starts
     monitoring thread.
 
-    :param Type[Monitor] monitor: Monitor class to use
+    :param Type[Monitor] monitor: Monitor class to use. This is primarily an
+        internal extension hook; custom monitor classes must keep a constructor
+        signature compatible with :class:`Monitor`, including ``readonly``.
     :param str host: hostname to serve monitor telnet server
     :param int port: monitor port (terminal UI), by default 20101
     :param int webui_port: monitor port (web UI), by default 20102
@@ -652,6 +660,11 @@ def start_monitor(
         to start with instance of monitor.
     :param dict locals: dictionary with variables exposed in python console
         environment
+    :param bool readonly: when True, refuses operations that change the
+        monitored application: task cancellation, sending signals, and the
+        Python console.  Inspection stays available to anyone who can reach
+        the monitor, so this is not access control; see "Usage conditions"
+        in the README.
     """
     m = monitor_cls(
         loop,
@@ -667,6 +680,7 @@ def start_monitor(
             else get_default_args(monitor_cls.__init__)["max_termination_history"]
         ),
         locals=locals,
+        readonly=readonly,
     )
     m.start()
     return m
