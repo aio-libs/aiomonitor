@@ -660,8 +660,11 @@ def start_monitor(
         to start with instance of monitor.
     :param dict locals: dictionary with variables exposed in python console
         environment
-    :param bool readonly: when True, disables destructive operations like
-        task cancellation, signal sending, and console access.
+    :param bool readonly: when True, refuses operations that change the
+        monitored application: task cancellation, sending signals, and the
+        Python console.  Inspection stays available to anyone who can reach
+        the monitor, so this is not access control; see "Usage conditions"
+        in the README.
     """
     m = monitor_cls(
         loop,
