@@ -1,0 +1,1 @@
+Raise the startup error from ``Monitor.start()`` instead of hanging forever when the monitor UI cannot start, for example because the web UI port is already in use.
