@@ -1,0 +1,1 @@
+Add a ``webui_allowed_hosts`` option to ``Monitor`` and ``start_monitor()``, and validate the ``Host`` and ``Origin`` headers of web UI requests so that a DNS rebinding attack cannot reach the monitor through an operator's browser.

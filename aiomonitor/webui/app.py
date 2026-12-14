@@ -4,8 +4,19 @@ import asyncio
 import dataclasses
 import sys
 from importlib.metadata import version
+from ipaddress import ip_address
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, Mapping, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Awaitable,
+    Callable,
+    Dict,
+    Final,
+    Mapping,
+    Sequence,
+    Tuple,
+)
+from urllib.parse import urlsplit
 
 if sys.version_info >= (3, 11):
     from enum import StrEnum
@@ -65,6 +76,84 @@ nav_menus: Mapping[str, NavigationItem] = {
 
 
 ctx_key = web.AppKey("ctx_key", WebUIContext)
+allowed_hosts_key = web.AppKey("allowed_hosts_key", tuple)
+
+Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
+
+STATE_CHANGING_METHODS: Final = frozenset({"POST", "DELETE"})
+ALLOWED_HOSTS_WILDCARD: Final = "*"
+
+
+def split_host_port(authority: str) -> Tuple[str, str]:
+    """Split a ``Host`` or ``Origin`` authority into its host and port."""
+    authority = authority.strip()
+    if authority.startswith("["):  # IPv6 literals are bracketed, e.g. [::1]:20102
+        host, _, rest = authority[1:].partition("]")
+        return host, rest.lstrip(":")
+    host, _, port = authority.partition(":")
+    return host, port
+
+
+def is_allowed_host(host: str, allowed_hosts: Sequence[str]) -> bool:
+    """Check a ``Host`` header value against the configured allowed hosts.
+
+    IP literals and ``localhost`` are always accepted: a DNS rebinding attack
+    always addresses the monitor through an attacker-controlled name, so a
+    request addressed to an IP cannot be a rebinding attack.  DNS names are
+    accepted only when listed, and a ``*.`` prefix matches any subdomain.
+    """
+    host = host.strip().lower().rstrip(".")
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        ip_address(host)
+    except ValueError:
+        pass
+    else:
+        return True
+    for pattern in allowed_hosts:
+        pattern = pattern.strip().lower().rstrip(".")
+        if pattern == ALLOWED_HOSTS_WILDCARD or pattern == host:
+            return True
+        if pattern.startswith("*.") and host.endswith(pattern[1:]):
+            return True
+    return False
+
+
+@web.middleware
+async def check_host_and_origin(
+    request: web.Request,
+    handler: Handler,
+) -> web.StreamResponse:
+    """Reject requests that do not address the monitor by an allowed name.
+
+    ``X-Forwarded-Host`` is deliberately ignored: behind a reverse proxy that
+    rewrites ``Host``, list the proxy's host name instead.
+    """
+    allowed_hosts = request.app[allowed_hosts_key]
+    request_host, _ = split_host_port(request.host or "")
+    if ALLOWED_HOSTS_WILDCARD not in allowed_hosts and not is_allowed_host(
+        request_host, allowed_hosts
+    ):
+        raise web.HTTPForbidden(
+            text=(
+                f"{request_host} is not an allowed host; add it to webui_allowed_hosts"
+            ),
+        )
+    if request.method in STATE_CHANGING_METHODS:
+        origin = request.headers.get("Origin")
+        if origin is not None:
+            origin_host, _ = split_host_port(urlsplit(origin).netloc)
+            if origin_host.lower() != request_host.lower():
+                raise web.HTTPForbidden(
+                    text=(
+                        f"Origin {origin} does not match the request host "
+                        f"{request_host}"
+                    ),
+                )
+    return await handler(request)
 
 
 def get_navigation_info(
@@ -234,11 +323,12 @@ async def init_webui(monitor: Monitor) -> web.Application:
     jenv = Environment(
         loader=PackageLoader("aiomonitor.webui"), autoescape=select_autoescape()
     )
-    app = web.Application()
+    app = web.Application(middlewares=[check_host_and_origin])
     app[ctx_key] = WebUIContext(
         monitor=monitor,
         jenv=jenv,
     )
+    app[allowed_hosts_key] = tuple(monitor._webui_allowed_hosts)
     app.router.add_route("GET", "/", show_list_page)
     app.router.add_route("GET", "/about", show_about_page)
     app.router.add_route("GET", "/trace-running", show_trace_page)
