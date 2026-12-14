@@ -4,8 +4,20 @@ import asyncio
 import dataclasses
 import sys
 from importlib.metadata import version
+from ipaddress import ip_address
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, Mapping, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Awaitable,
+    Callable,
+    Dict,
+    Final,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
+from urllib.parse import urlsplit
 
 if sys.version_info >= (3, 11):
     from enum import StrEnum
@@ -65,6 +77,144 @@ nav_menus: Mapping[str, NavigationItem] = {
 
 
 ctx_key = web.AppKey("ctx_key", WebUIContext)
+allowed_hosts_key = web.AppKey("allowed_hosts_key", tuple)
+
+Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
+
+STATE_CHANGING_METHODS: Final = frozenset({"POST", "DELETE"})
+ALLOWED_HOSTS_WILDCARD: Final = "*"
+DEFAULT_PORTS: Final[Mapping[str, int]] = {"http": 80, "https": 443}
+
+
+def split_authority(authority: str) -> Tuple[str, Optional[int]]:
+    """Split a ``Host`` or ``Origin`` authority into its host and explicit port."""
+    authority = authority.strip()
+    if authority.startswith("["):  # IPv6 literals are bracketed, e.g. [::1]:20102
+        host, _, rest = authority[1:].partition("]")
+        port = rest.lstrip(":")
+    else:
+        host, _, port = authority.partition(":")
+    host = host.strip().lower().rstrip(".")
+    if not port:
+        return host, None
+    if not port.isdigit():
+        raise ValueError(f"{authority!r} has an invalid port")
+    return host, int(port)
+
+
+def is_listed_host(host: str, allowed_hosts: Sequence[str]) -> bool:
+    """Check a name against ``webui_allowed_hosts`` only.
+
+    Unlike :func:`is_allowed_host`, this accepts neither IP literals nor
+    ``localhost`` implicitly, so it can be used where only an explicit
+    operator decision is enough.
+    """
+    host = host.strip().lower().rstrip(".")
+    if not host:
+        return False
+    for pattern in allowed_hosts:
+        pattern = pattern.strip().lower().rstrip(".")
+        if pattern == ALLOWED_HOSTS_WILDCARD or pattern == host:
+            return True
+        if pattern.startswith("*.") and host.endswith(pattern[1:]):
+            return True
+    return False
+
+
+def is_allowed_host(host: str, allowed_hosts: Sequence[str]) -> bool:
+    """Check a ``Host`` header value against the configured allowed hosts.
+
+    IP literals and ``localhost`` are always accepted: a DNS rebinding attack
+    always addresses the monitor through an attacker-controlled name, so a
+    request addressed to an IP cannot be a rebinding attack.  DNS names are
+    accepted only when listed, and a ``*.`` prefix matches any subdomain.
+    """
+    host = host.strip().lower().rstrip(".")
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        ip_address(host)
+    except ValueError:
+        return is_listed_host(host, allowed_hosts)
+    return True
+
+
+def is_same_origin(
+    origin: str,
+    request_host: str,
+    request_port: Optional[int],
+    request_secure: bool,
+    allowed_hosts: Sequence[str],
+) -> bool:
+    """Check an ``Origin`` header against the request's own origin.
+
+    Browsers treat the scheme, host and port as the origin, so a page served
+    from the same host on another port (a dev server on ``localhost:3000``,
+    for example) is a different origin and must not pass.  A reverse proxy that
+    terminates TLS or rewrites ``Host`` makes the comparison impossible to win
+    from the outside, so a name listed in ``webui_allowed_hosts`` is accepted
+    as well.
+
+    Unparseable values, including the opaque ``null`` origin of a sandboxed
+    frame, are rejected instead of raising: any client can send them, and a
+    ``500`` with a traceback in the log is worse than the ``403`` we mean.
+    """
+    try:
+        parts = urlsplit(origin.strip())
+        origin_host, origin_port = split_authority(parts.netloc)
+    except ValueError:
+        return False
+    if not origin_host or parts.scheme not in DEFAULT_PORTS:
+        return False
+    if is_listed_host(origin_host, allowed_hosts):
+        return True
+    if origin_host != request_host:
+        return False
+    request_scheme = "https" if request_secure else "http"
+    if parts.scheme != request_scheme:
+        return False
+    if origin_port is None:
+        origin_port = DEFAULT_PORTS[parts.scheme]
+    if request_port is None:
+        request_port = DEFAULT_PORTS[request_scheme]
+    return origin_port == request_port
+
+
+@web.middleware
+async def check_host_and_origin(
+    request: web.Request,
+    handler: Handler,
+) -> web.StreamResponse:
+    """Reject requests that do not address the monitor by an allowed name.
+
+    ``X-Forwarded-Host`` is deliberately ignored: behind a reverse proxy that
+    rewrites ``Host``, list the proxy's host name in ``webui_allowed_hosts``
+    instead.
+    """
+    allowed_hosts = request.app[allowed_hosts_key]
+    try:
+        request_host, request_port = split_authority(request.host or "")
+    except ValueError:
+        request_host, request_port = "", None
+    if not is_allowed_host(request_host, allowed_hosts):
+        raise web.HTTPForbidden(
+            text=(
+                f"{request_host} is not an allowed host; add it to webui_allowed_hosts"
+            ),
+        )
+    if request.method in STATE_CHANGING_METHODS:
+        origin = request.headers.get("Origin")
+        if origin is not None and not is_same_origin(
+            origin, request_host, request_port, request.secure, allowed_hosts
+        ):
+            raise web.HTTPForbidden(
+                text=(
+                    f"Origin {origin} does not match the request host {request_host}"
+                ),
+            )
+    return await handler(request)
 
 
 def get_navigation_info(
@@ -234,11 +384,12 @@ async def init_webui(monitor: Monitor) -> web.Application:
     jenv = Environment(
         loader=PackageLoader("aiomonitor.webui"), autoescape=select_autoescape()
     )
-    app = web.Application()
+    app = web.Application(middlewares=[check_host_and_origin])
     app[ctx_key] = WebUIContext(
         monitor=monitor,
         jenv=jenv,
     )
+    app[allowed_hosts_key] = tuple(monitor._webui_allowed_hosts)
     app.router.add_route("GET", "/", show_list_page)
     app.router.add_route("GET", "/about", show_about_page)
     app.router.add_route("GET", "/trace-running", show_trace_page)

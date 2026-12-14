@@ -414,3 +414,144 @@ async def test_webui_cancel_allowed_when_not_readonly(monitor: Monitor) -> None:
         resp = await client.delete("/api/task", params={"task_id": "123"})
         # The request reaches cancel_monitored_task(), which rejects the unknown ID.
         assert resp.status == 404
+
+
+@contextlib.contextmanager
+def monitor_with_allowed_hosts(allowed_hosts: str | Sequence[str]):
+    test_loop = asyncio.get_running_loop()
+    mon = Monitor(
+        test_loop,
+        console_enabled=False,
+        webui_allowed_hosts=allowed_hosts,
+    )
+    with mon:
+        yield mon
+
+
+@pytest.mark.asyncio
+async def test_webui_rejects_foreign_host(monitor: Monitor) -> None:
+    app = await init_webui(monitor)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get("/", headers={"Host": "attacker.example"})
+        assert resp.status == 403
+        assert "webui_allowed_hosts" in await resp.text()
+        # IP literals and localhost are always accepted.
+        for host in ("127.0.0.1", "localhost", "localhost:20102", "[::1]"):
+            resp = await client.get("/", headers={"Host": host})
+            assert resp.status == 200, host
+
+
+@pytest.mark.asyncio
+async def test_webui_accepts_configured_hosts() -> None:
+    allowed_hosts = ["monitor.corp.internal", "*.svc.cluster.local"]
+    with monitor_with_allowed_hosts(allowed_hosts) as mon:
+        app = await init_webui(mon)
+        async with TestClient(TestServer(app)) as client:
+            for host in ("monitor.corp.internal:20102", "tasks.svc.cluster.local"):
+                resp = await client.get("/", headers={"Host": host})
+                assert resp.status == 200, host
+            # A wildcard matches subdomains only, and the check is case-insensitive.
+            for host in ("svc.cluster.local", "monitor.corp.internal.evil"):
+                resp = await client.get("/", headers={"Host": host})
+                assert resp.status == 403, host
+
+
+@pytest.mark.asyncio
+async def test_webui_wildcard_disables_the_host_check() -> None:
+    with monitor_with_allowed_hosts(["*"]) as mon:
+        app = await init_webui(mon)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.get("/", headers={"Host": "attacker.example"})
+            assert resp.status == 200
+
+
+@pytest.mark.asyncio
+async def test_webui_rejects_mismatching_origin(monitor: Monitor) -> None:
+    app = await init_webui(monitor)
+    async with TestClient(TestServer(app)) as client:
+        headers = {"Origin": "http://attacker.example"}
+        for method, path in (
+            ("POST", "/api/task-count"),
+            ("DELETE", "/api/task?task_id=123"),
+        ):
+            resp = await client.request(method, path, headers=headers)
+            assert resp.status == 403, method
+            assert "does not match the request host" in await resp.text()
+        # A matching origin and a request without an origin both pass.
+        resp = await client.post(
+            "/api/task-count",
+            headers={"Origin": f"http://{client.server.host}:{client.server.port}"},
+        )
+        assert resp.status == 200
+        resp = await client.post("/api/task-count")
+        assert resp.status == 200
+
+
+@pytest.mark.asyncio
+async def test_webui_rejects_origin_from_another_port(monitor: Monitor) -> None:
+    app = await init_webui(monitor)
+    async with TestClient(TestServer(app)) as client:
+        host, port = client.server.host, client.server.port
+        # A page served from the same host on another port is a different
+        # origin, e.g. a dev server on localhost:3000 cancelling a task.
+        for origin in (
+            f"http://{host}:{port + 1}",
+            f"http://{host}:3000",
+            f"https://{host}:{port}",  # same authority, other scheme
+        ):
+            resp = await client.post("/api/task-count", headers={"Origin": origin})
+            assert resp.status == 403, origin
+
+
+@pytest.mark.asyncio
+async def test_webui_rejects_malformed_origin(monitor: Monitor) -> None:
+    app = await init_webui(monitor)
+    async with TestClient(TestServer(app)) as client:
+        # These used to escape the middleware and become a 500 with a traceback.
+        for origin in (
+            "http://[",
+            "http://[zzz]",
+            f"http://{client.server.host}:not-a-port",
+            "null",  # the opaque origin of a sandboxed frame
+            "",
+        ):
+            resp = await client.post("/api/task-count", headers={"Origin": origin})
+            assert resp.status == 403, origin
+
+
+@pytest.mark.asyncio
+async def test_webui_string_allowed_hosts_is_a_single_pattern() -> None:
+    # A bare string is one pattern; splitting it into characters would put a
+    # lone "*" in the list and disable the host check.
+    with monitor_with_allowed_hosts("*.corp.internal") as mon:
+        assert mon._webui_allowed_hosts == ("*.corp.internal",)
+        app = await init_webui(mon)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.get("/", headers={"Host": "attacker.example"})
+            assert resp.status == 403
+            resp = await client.get("/", headers={"Host": "tasks.corp.internal"})
+            assert resp.status == 200
+
+
+@pytest.mark.asyncio
+async def test_webui_accepts_listed_origin_behind_proxy() -> None:
+    # A proxy that terminates TLS or rewrites Host cannot make the origin
+    # comparison succeed, so a listed name is accepted as the Origin too.
+    with monitor_with_allowed_hosts(["monitor.example"]) as mon:
+        app = await init_webui(mon)
+        async with TestClient(TestServer(app)) as client:
+            headers = {"Host": "127.0.0.1:20102", "Origin": "https://monitor.example"}
+            resp = await client.post("/api/task-count", headers=headers)
+            assert resp.status == 200
+            resp = await client.delete("/api/task?task_id=123", headers=headers)
+            # The request reaches cancel_monitored_task().
+            assert resp.status == 404
+            # An unlisted origin is still rejected.
+            resp = await client.post(
+                "/api/task-count",
+                headers={
+                    "Host": "127.0.0.1:20102",
+                    "Origin": "https://attacker.example",
+                },
+            )
+            assert resp.status == 403
