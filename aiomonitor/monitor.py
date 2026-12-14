@@ -27,6 +27,7 @@ from typing import (
     Sequence,
     Type,
     TypeVar,
+    Union,
     cast,
 )
 
@@ -120,7 +121,7 @@ class Monitor:
         host: str = MONITOR_HOST,
         termui_port: int = MONITOR_TERMUI_PORT,
         webui_port: int = MONITOR_WEBUI_PORT,
-        webui_allowed_hosts: Optional[Sequence[str]] = None,
+        webui_allowed_hosts: Optional[Union[str, Sequence[str]]] = None,
         console_port: int = CONSOLE_PORT,
         console_enabled: bool = True,
         hook_task_factory: bool = False,
@@ -132,7 +133,14 @@ class Monitor:
         self._host = host
         self._termui_port = termui_port
         self._webui_port = webui_port
-        self._webui_allowed_hosts = tuple(webui_allowed_hosts or ())
+        self._webui_allowed_hosts = (
+            # A bare string is one pattern, not a sequence of characters: a
+            # single "*" would otherwise turn into the wildcard entry and
+            # disable the host check.
+            (webui_allowed_hosts,)
+            if isinstance(webui_allowed_hosts, str)
+            else tuple(webui_allowed_hosts or ())
+        )
         self._console_port = console_port
         self._console_enabled = console_enabled
         if locals is None:
@@ -642,7 +650,7 @@ def start_monitor(
     port: int = MONITOR_TERMUI_PORT,  # kept the name for backward compatibility
     console_port: int = CONSOLE_PORT,
     webui_port: int = MONITOR_WEBUI_PORT,
-    webui_allowed_hosts: Optional[Sequence[str]] = None,
+    webui_allowed_hosts: Optional[Union[str, Sequence[str]]] = None,
     console_enabled: bool = True,
     hook_task_factory: bool = False,
     max_termination_history: Optional[int] = None,
@@ -664,7 +672,10 @@ def start_monitor(
         ``Host`` header, in addition to IP literals and ``localhost`` which are
         always accepted; a ``*.example.com`` entry matches any subdomain and
         ``["*"]`` disables the check.  By default only IP literals and
-        ``localhost`` are accepted.
+        ``localhost`` are accepted.  A listed name is also accepted as the
+        ``Origin`` of a state-changing request, which is what a reverse proxy
+        that rewrites ``Host`` or terminates TLS needs.  A single string is
+        treated as one entry.
     :param int console_port: python REPL port, by default 20103
     :param bool console_enabled: flag indicates if python REPL is requred
         to start with instance of monitor.

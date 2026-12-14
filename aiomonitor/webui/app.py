@@ -13,6 +13,7 @@ from typing import (
     Dict,
     Final,
     Mapping,
+    Optional,
     Sequence,
     Tuple,
 )
@@ -82,16 +83,42 @@ Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
 STATE_CHANGING_METHODS: Final = frozenset({"POST", "DELETE"})
 ALLOWED_HOSTS_WILDCARD: Final = "*"
+DEFAULT_PORTS: Final[Mapping[str, int]] = {"http": 80, "https": 443}
 
 
-def split_host_port(authority: str) -> Tuple[str, str]:
-    """Split a ``Host`` or ``Origin`` authority into its host and port."""
+def split_authority(authority: str) -> Tuple[str, Optional[int]]:
+    """Split a ``Host`` or ``Origin`` authority into its host and explicit port."""
     authority = authority.strip()
     if authority.startswith("["):  # IPv6 literals are bracketed, e.g. [::1]:20102
         host, _, rest = authority[1:].partition("]")
-        return host, rest.lstrip(":")
-    host, _, port = authority.partition(":")
-    return host, port
+        port = rest.lstrip(":")
+    else:
+        host, _, port = authority.partition(":")
+    host = host.strip().lower().rstrip(".")
+    if not port:
+        return host, None
+    if not port.isdigit():
+        raise ValueError(f"{authority!r} has an invalid port")
+    return host, int(port)
+
+
+def is_listed_host(host: str, allowed_hosts: Sequence[str]) -> bool:
+    """Check a name against ``webui_allowed_hosts`` only.
+
+    Unlike :func:`is_allowed_host`, this accepts neither IP literals nor
+    ``localhost`` implicitly, so it can be used where only an explicit
+    operator decision is enough.
+    """
+    host = host.strip().lower().rstrip(".")
+    if not host:
+        return False
+    for pattern in allowed_hosts:
+        pattern = pattern.strip().lower().rstrip(".")
+        if pattern == ALLOWED_HOSTS_WILDCARD or pattern == host:
+            return True
+        if pattern.startswith("*.") and host.endswith(pattern[1:]):
+            return True
+    return False
 
 
 def is_allowed_host(host: str, allowed_hosts: Sequence[str]) -> bool:
@@ -110,16 +137,49 @@ def is_allowed_host(host: str, allowed_hosts: Sequence[str]) -> bool:
     try:
         ip_address(host)
     except ValueError:
-        pass
-    else:
+        return is_listed_host(host, allowed_hosts)
+    return True
+
+
+def is_same_origin(
+    origin: str,
+    request_host: str,
+    request_port: Optional[int],
+    request_secure: bool,
+    allowed_hosts: Sequence[str],
+) -> bool:
+    """Check an ``Origin`` header against the request's own origin.
+
+    Browsers treat the scheme, host and port as the origin, so a page served
+    from the same host on another port (a dev server on ``localhost:3000``,
+    for example) is a different origin and must not pass.  A reverse proxy that
+    terminates TLS or rewrites ``Host`` makes the comparison impossible to win
+    from the outside, so a name listed in ``webui_allowed_hosts`` is accepted
+    as well.
+
+    Unparseable values, including the opaque ``null`` origin of a sandboxed
+    frame, are rejected instead of raising: any client can send them, and a
+    ``500`` with a traceback in the log is worse than the ``403`` we mean.
+    """
+    try:
+        parts = urlsplit(origin.strip())
+        origin_host, origin_port = split_authority(parts.netloc)
+    except ValueError:
+        return False
+    if not origin_host or parts.scheme not in DEFAULT_PORTS:
+        return False
+    if is_listed_host(origin_host, allowed_hosts):
         return True
-    for pattern in allowed_hosts:
-        pattern = pattern.strip().lower().rstrip(".")
-        if pattern == ALLOWED_HOSTS_WILDCARD or pattern == host:
-            return True
-        if pattern.startswith("*.") and host.endswith(pattern[1:]):
-            return True
-    return False
+    if origin_host != request_host:
+        return False
+    request_scheme = "https" if request_secure else "http"
+    if parts.scheme != request_scheme:
+        return False
+    if origin_port is None:
+        origin_port = DEFAULT_PORTS[parts.scheme]
+    if request_port is None:
+        request_port = DEFAULT_PORTS[request_scheme]
+    return origin_port == request_port
 
 
 @web.middleware
@@ -130,13 +190,15 @@ async def check_host_and_origin(
     """Reject requests that do not address the monitor by an allowed name.
 
     ``X-Forwarded-Host`` is deliberately ignored: behind a reverse proxy that
-    rewrites ``Host``, list the proxy's host name instead.
+    rewrites ``Host``, list the proxy's host name in ``webui_allowed_hosts``
+    instead.
     """
     allowed_hosts = request.app[allowed_hosts_key]
-    request_host, _ = split_host_port(request.host or "")
-    if ALLOWED_HOSTS_WILDCARD not in allowed_hosts and not is_allowed_host(
-        request_host, allowed_hosts
-    ):
+    try:
+        request_host, request_port = split_authority(request.host or "")
+    except ValueError:
+        request_host, request_port = "", None
+    if not is_allowed_host(request_host, allowed_hosts):
         raise web.HTTPForbidden(
             text=(
                 f"{request_host} is not an allowed host; add it to webui_allowed_hosts"
@@ -144,15 +206,14 @@ async def check_host_and_origin(
         )
     if request.method in STATE_CHANGING_METHODS:
         origin = request.headers.get("Origin")
-        if origin is not None:
-            origin_host, _ = split_host_port(urlsplit(origin).netloc)
-            if origin_host.lower() != request_host.lower():
-                raise web.HTTPForbidden(
-                    text=(
-                        f"Origin {origin} does not match the request host "
-                        f"{request_host}"
-                    ),
-                )
+        if origin is not None and not is_same_origin(
+            origin, request_host, request_port, request.secure, allowed_hosts
+        ):
+            raise web.HTTPForbidden(
+                text=(
+                    f"Origin {origin} does not match the request host {request_host}"
+                ),
+            )
     return await handler(request)
 
 

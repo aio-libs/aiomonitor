@@ -89,9 +89,27 @@ other machines, make sure that only trusted networks can reach these ports,
 for example with a firewall, a VPN, an SSH tunnel, or ``kubectl port-forward``.
 Never expose them to the internet.
 
-The web UI does not validate ``Host`` and ``Origin`` headers yet, so a
-malicious web page opened in an operator's browser may reach it through DNS
-rebinding (`#478 <https://github.com/aio-libs/aiomonitor/issues/478>`_).
+The web UI validates the ``Host`` header of every request: requests addressed
+to an IP literal or to ``localhost`` are accepted, and any other name must be
+listed in the ``webui_allowed_hosts`` option.  State-changing requests (``POST``
+and ``DELETE``) are additionally checked against their ``Origin`` header, so a
+page served from another origin cannot cancel tasks or read task data.  This
+blocks the DNS rebinding attack described in
+`#478 <https://github.com/aio-libs/aiomonitor/issues/478>`_:
+
+.. code:: python
+
+    with aiomonitor.start_monitor(
+        loop,
+        webui_allowed_hosts=["monitor.corp.internal", "*.svc.cluster.local"],
+    ):
+        ...
+
+A ``*.example.com`` entry matches any subdomain, and ``["*"]`` disables the
+check.  Behind a reverse proxy that rewrites ``Host`` or terminates TLS, list
+the public name in ``webui_allowed_hosts`` as well: the proxy cannot make the
+``Origin`` comparison succeed on its own.  ``X-Forwarded-Host`` is deliberately
+ignored.
 
 Read-only mode
 ~~~~~~~~~~~~~~
