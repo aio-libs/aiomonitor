@@ -115,8 +115,8 @@ async def test_running_task_list_formats_only_selected_page(sleepers) -> None:
         await asyncio.sleep(0)
         with unittest.mock.patch.object(
             aiomonitor.monitor,
-            "_filter_stack",
-            wraps=aiomonitor.monitor._filter_stack,
+            "_filter_raw_stack",
+            wraps=aiomonitor.monitor._filter_raw_stack,
         ) as mock_filter_stack:
             tasks, cursor = monitor.format_running_task_list(
                 "lazy-", False, limit=5, sort_by="since"
@@ -337,3 +337,43 @@ async def test_webui_live_task_summary_api(webui_client: TestClient, sleepers) -
 
     resp = await webui_client.post("/api/live-task-summary", data={"group_by": "name"})
     assert resp.status == 400
+
+
+def test_raw_stack_capture_matches_full_extraction() -> None:
+    import sys
+
+    from aiomonitor.utils import (
+        _capture_raw_stack,
+        _extract_stack_from_frame,
+        _materialize_stack,
+    )
+
+    frame = sys._getframe()
+    full, raw = _extract_stack_from_frame(frame), _capture_raw_stack(frame)
+    lazy = _materialize_stack(raw)
+    assert [(f.filename, f.lineno, f.name) for f in lazy] == [
+        (f.filename, f.lineno, f.name) for f in full
+    ]
+    # Source lines are looked up on access.
+    assert lazy[-1].line == (
+        "full, raw = _extract_stack_from_frame(frame), _capture_raw_stack(frame)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_running_task_stack_with_raw_creation_stack(sleepers) -> None:
+    loop = asyncio.get_running_loop()
+    with Monitor(loop, console_enabled=False, hook_task_factory=True) as monitor:
+        spawn(sleepers, 1, "stack")
+        await asyncio.sleep(0)
+        task = sleepers[0]
+        items = monitor.format_running_task_stack(str(id(task)))
+        content = "".join(item.content for item in items)
+        assert "in spawn" in content
+        assert (
+            'sleepers.append(asyncio.create_task(_sleeper(), name=f"{prefix}-{i:02d}"))'
+            in content
+        )
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        sleepers.clear()

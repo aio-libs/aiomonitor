@@ -57,14 +57,17 @@ from .types import (
     TerminatedTaskInfo,
 )
 from .utils import (
+    RawFrame,
+    _capture_raw_stack,
     _extract_stack_from_exception,
-    _extract_stack_from_frame,
     _extract_stack_from_task,
+    _filter_raw_stack,
     _filter_stack,
     _format_filename,
     _format_task,
     _format_terminated_task,
     _format_timedelta,
+    _materialize_stack,
     get_default_args,
 )
 from .webui.app import init_webui
@@ -113,9 +116,7 @@ class Monitor:
         asyncio.Task[Any],
         weakref.ReferenceType[asyncio.Task[Any]],
     ]
-    _created_tracebacks: weakref.WeakKeyDictionary[
-        asyncio.Task[Any], List[traceback.FrameSummary]
-    ]
+    _created_tracebacks: weakref.WeakKeyDictionary[asyncio.Task[Any], List[RawFrame]]
     _terminated_tasks: Dict[str, TerminatedTaskInfo]
     _terminated_history: List[str]
     _termination_info_queue: janus.Queue[TerminatedTaskInfo]
@@ -260,14 +261,16 @@ class Monitor:
         # if it's the root task/coro or if the task factory is not applied.
         if isinstance(task, TracedTask) and task._created_location is not None:
             return task._created_location
-        creation_stack = self._created_tracebacks.get(task)
-        if not creation_stack:
+        raw_creation_stack = self._created_tracebacks.get(task)
+        if not raw_creation_stack:
             # Don't memoize it because the creation stack may be recorded later.
             return "-"
-        creation_stack = _filter_stack(creation_stack)
-        fn = _format_filename(creation_stack[-1].filename)
-        lineno = creation_stack[-1].lineno
-        created_location = f"{fn}:{lineno}"
+        # Locate it without materializing the frame summaries.
+        creation_stack = _filter_raw_stack(raw_creation_stack)
+        if not creation_stack:
+            return "-"
+        code, lineno = creation_stack[-1]
+        created_location = f"{_format_filename(code.co_filename)}:{lineno}"
         if isinstance(task, TracedTask):
             task._created_location = created_location
         return created_location
@@ -556,8 +559,8 @@ class Monitor:
                         ),
                     )
                 )
-            stack = self._created_tracebacks.get(task)
-            if stack is None:
+            raw_stack = self._created_tracebacks.get(task)
+            if raw_stack is None:
                 formatted_stack_list.append(
                     FormattedStackItem(
                         FormatItemTypes.CONTENT,
@@ -569,7 +572,7 @@ class Monitor:
                     )
                 )
             else:
-                stack = _filter_stack(stack)
+                stack = _materialize_stack(_filter_raw_stack(raw_stack))
                 formatted_stack_list.append(
                     FormattedStackItem(
                         FormatItemTypes.CONTENT,
@@ -718,7 +721,8 @@ class Monitor:
             context=context,  # since Python 3.11
         )
         task._orig_coro = cast(Coroutine[Any, Any, T_co], coro)
-        self._created_tracebacks[task] = _extract_stack_from_frame(sys._getframe())[
+        # Capture only the raw frames as it is called for every task creation.
+        self._created_tracebacks[task] = _capture_raw_stack(sys._getframe())[
             :-1
         ]  # strip this wrapper method
         if parent_task is not None:
