@@ -27,6 +27,7 @@ from typing import (
     Sequence,
     Type,
     TypeVar,
+    Union,
     cast,
 )
 
@@ -97,6 +98,7 @@ class Monitor:
 
     console_locals: Dict[str, Any]
     _termui_tasks: weakref.WeakSet[asyncio.Task[Any]]
+    _webui_allowed_hosts: Sequence[str]
 
     _created_traceback_chains: weakref.WeakKeyDictionary[
         asyncio.Task[Any],
@@ -119,6 +121,7 @@ class Monitor:
         host: str = MONITOR_HOST,
         termui_port: int = MONITOR_TERMUI_PORT,
         webui_port: int = MONITOR_WEBUI_PORT,
+        webui_allowed_hosts: Optional[Union[str, Sequence[str]]] = None,
         console_port: int = CONSOLE_PORT,
         console_enabled: bool = True,
         hook_task_factory: bool = False,
@@ -130,6 +133,14 @@ class Monitor:
         self._host = host
         self._termui_port = termui_port
         self._webui_port = webui_port
+        self._webui_allowed_hosts = (
+            # A bare string is one pattern, not a sequence of characters: a
+            # single "*" would otherwise turn into the wildcard entry and
+            # disable the host check.
+            (webui_allowed_hosts,)
+            if isinstance(webui_allowed_hosts, str)
+            else tuple(webui_allowed_hosts or ())
+        )
         self._console_port = console_port
         self._console_enabled = console_enabled
         if locals is None:
@@ -639,6 +650,7 @@ def start_monitor(
     port: int = MONITOR_TERMUI_PORT,  # kept the name for backward compatibility
     console_port: int = CONSOLE_PORT,
     webui_port: int = MONITOR_WEBUI_PORT,
+    webui_allowed_hosts: Optional[Union[str, Sequence[str]]] = None,
     console_enabled: bool = True,
     hook_task_factory: bool = False,
     max_termination_history: Optional[int] = None,
@@ -651,10 +663,19 @@ def start_monitor(
 
     :param Type[Monitor] monitor: Monitor class to use. This is primarily an
         internal extension hook; custom monitor classes must keep a constructor
-        signature compatible with :class:`Monitor`, including ``readonly``.
+        signature compatible with :class:`Monitor`, including ``readonly`` and
+        ``webui_allowed_hosts``.
     :param str host: hostname to serve monitor telnet server
     :param int port: monitor port (terminal UI), by default 20101
     :param int webui_port: monitor port (web UI), by default 20102
+    :param list webui_allowed_hosts: DNS names the web UI accepts in the
+        ``Host`` header, in addition to IP literals and ``localhost`` which are
+        always accepted; a ``*.example.com`` entry matches any subdomain and
+        ``["*"]`` disables the check.  By default only IP literals and
+        ``localhost`` are accepted.  A listed name is also accepted as the
+        ``Origin`` of a state-changing request, which is what a reverse proxy
+        that rewrites ``Host`` or terminates TLS needs.  A single string is
+        treated as one entry.
     :param int console_port: python REPL port, by default 20103
     :param bool console_enabled: flag indicates if python REPL is requred
         to start with instance of monitor.
@@ -671,6 +692,7 @@ def start_monitor(
         host=host,
         termui_port=port,
         webui_port=webui_port,
+        webui_allowed_hosts=webui_allowed_hosts,
         console_port=console_port,
         console_enabled=console_enabled,
         hook_task_factory=hook_task_factory,
