@@ -1,0 +1,1 @@
+Fixed uploading the test coverage from GitHub Actions CI to Codecov by generating an XML coverage report.
