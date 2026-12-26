@@ -49,6 +49,15 @@ def monitor_common(readonly: bool = False):
         yield mon
 
 
+@pytest.fixture  # FIXME: figure out how to get rid of this hack
+async def event_loop() -> asyncio.AbstractEventLoop:
+    """Return the current event loop."""
+    # Refs:
+    # * https://github.com/pytest-dev/pytest-asyncio/pull/1106#issuecomment-2993555713
+    # * https://github.com/pytest-dev/pytest-asyncio/issues/862#issuecomment-2228522915
+    return asyncio.get_running_loop()
+
+
 @pytest.fixture
 async def monitor(request, event_loop):
     with monitor_common() as monitor_instance:
