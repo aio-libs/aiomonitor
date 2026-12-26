@@ -69,7 +69,7 @@ dev = [
     "towncrier==24.8.0",
     "types-requests",
     "telnetlib3==2.6.0",
-    "uvloop==0.21.0",
+    "uvloop==0.24.0",
 ]
 doc = [
     "sphinx>=7.2,<9.0",
