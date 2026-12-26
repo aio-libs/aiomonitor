@@ -82,6 +82,9 @@ on a trusted internal network.  It has no authentication or access control:
   arbitrary code inside your application.
 * Anyone who can reach the web UI port (20102) can read task names, stack
   traces, and source locations, and can cancel tasks.
+* If you enable the telemetry service with ``telemetry_enabled=True``,
+  anyone who can reach its port (20104) can read the number of running
+  tasks and the process ID.
 
 All servers listen on ``127.0.0.1`` by default.  If you bind them to another
 address (e.g., ``start_monitor(loop, host="0.0.0.0")``) to reach them from
