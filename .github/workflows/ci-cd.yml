@@ -80,7 +80,7 @@ jobs:
     - name: Install dependencies
       run: uv sync --group dev
     - name: Run tests
-      run: uv run pytest --cov=aiomonitor -v tests
+      run: uv run pytest --cov=aiomonitor --cov-report=xml -v tests
     - name: Upload coverage data
       uses: codecov/codecov-action@v6
 
