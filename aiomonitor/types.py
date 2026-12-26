@@ -11,6 +11,19 @@ else:
     from backports.strenum import StrEnum
 
 
+# The fields of FormattedLiveTaskInfo usable as the sort key of the running task list.
+LIVE_TASK_SORT_KEYS = ("task_id", "state", "name", "coro", "created_location", "since")
+# The fields of FormattedTerminatedTaskInfo usable as the sort key of the terminated
+# task list.
+TERMINATED_TASK_SORT_KEYS = (
+    "task_id",
+    "name",
+    "coro",
+    "started_since",
+    "terminated_since",
+)
+
+
 @dataclass
 class FormattedLiveTaskInfo:
     task_id: str
