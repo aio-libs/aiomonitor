@@ -267,3 +267,73 @@ async def test_webui_list_page_with_params(webui_client: TestClient) -> None:
 
     resp = await webui_client.get("/", params={"sort_by": "__class__"})
     assert resp.status == 400
+
+
+async def _other_sleeper() -> None:
+    await asyncio.sleep(3600)
+
+
+@pytest.mark.asyncio
+async def test_running_task_summary(sleepers) -> None:
+    loop = asyncio.get_running_loop()
+    with Monitor(loop, console_enabled=False, hook_task_factory=True) as monitor:
+        spawn(sleepers, 5, "sum")
+        for i in range(2):
+            sleepers.append(asyncio.create_task(_other_sleeper(), name=f"sum-o{i}"))
+        await asyncio.sleep(0)
+
+        summary = monitor.summarize_running_tasks("sum-", False)
+        assert summary.group_by == "coro"
+        assert summary.total_tasks == 7
+        assert summary.total_groups == 2
+        assert [(g.key, g.count) for g in summary.groups] == [
+            ("_sleeper()", 5),
+            ("_other_sleeper()", 2),
+        ]
+
+        summary = monitor.summarize_running_tasks("sum-", False, limit=1)
+        assert len(summary.groups) == 1
+        assert summary.total_groups == 2
+
+        summary = monitor.summarize_running_tasks(
+            "sum-", False, group_by="created_location"
+        )
+        # Tasks are created from two distinct lines in this test module.
+        assert summary.total_groups == 2
+        assert all("test_task_list.py:" in g.key for g in summary.groups)
+        assert sorted(g.count for g in summary.groups) == [2, 5]
+
+        with pytest.raises(ValueError):
+            monitor.summarize_running_tasks("", False, group_by="name")
+        with pytest.raises(ValueError):
+            monitor.summarize_running_tasks("", False, limit=0)
+
+        for task in sleepers:
+            task.cancel()
+        await asyncio.gather(*sleepers, return_exceptions=True)
+        sleepers.clear()
+
+
+@pytest.mark.asyncio
+async def test_webui_live_task_summary_api(webui_client: TestClient, sleepers) -> None:
+    spawn(sleepers, 3, "wsum")
+    await asyncio.sleep(0)
+
+    resp = await webui_client.post("/api/live-task-summary", data={"filter": "wsum-"})
+    assert resp.status == 200
+    assert await resp.json() == {
+        "group_by": "coro",
+        "groups": [{"key": "_sleeper()", "count": 3}],
+        "total_tasks": 3,
+        "total_groups": 1,
+        "drilldown": True,
+    }
+
+    resp = await webui_client.post(
+        "/api/live-task-summary", data={"group_by": "created_location"}
+    )
+    assert resp.status == 200
+    assert (await resp.json())["drilldown"] is False
+
+    resp = await webui_client.post("/api/live-task-summary", data={"group_by": "name"})
+    assert resp.status == 400

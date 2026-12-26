@@ -16,7 +16,11 @@ from aiohttp import web
 from jinja2 import Environment, PackageLoader, select_autoescape
 from pydantic import Field, field_validator
 
-from ..types import LIVE_TASK_SORT_KEYS, TERMINATED_TASK_SORT_KEYS
+from ..types import (
+    LIVE_TASK_SORT_KEYS,
+    TASK_SUMMARY_GROUP_KEYS,
+    TERMINATED_TASK_SORT_KEYS,
+)
 from .utils import APIParams, check_params, invalid_params_error
 
 if TYPE_CHECKING:
@@ -50,6 +54,20 @@ class ListFilterParams(APIParams):
     # The sort key is validated by the monitor depending on the task type.
     sort_by: str | None = Field(default=None)
     sort_order: Literal["asc", "desc", ""] | None = Field(default=None)
+
+
+class TaskSummaryParams(APIParams):
+    filter: str = Field(default="")
+    persistent: bool = Field(default=False)
+    group_by: str = Field(default="coro")
+    limit: int = Field(default=10, gt=0)
+
+    @field_validator("group_by")
+    @classmethod
+    def _check_group_by(cls, value: str) -> str:
+        if value not in TASK_SUMMARY_GROUP_KEYS:
+            raise ValueError(f"unsupported group key: {value!r}")
+        return value
 
 
 class DashboardPageParams(APIParams):
@@ -220,6 +238,27 @@ async def get_live_task_list(request: web.Request) -> web.Response:
         )
 
 
+async def get_live_task_summary(request: web.Request) -> web.Response:
+    ctx: WebUIContext = request.app[ctx_key]
+    async with check_params(request, TaskSummaryParams) as params:
+        summary = ctx.monitor.summarize_running_tasks(
+            params.filter,
+            params.persistent,
+            group_by=params.group_by,
+            limit=params.limit,
+        )
+        return web.json_response(
+            data={
+                "group_by": summary.group_by,
+                "groups": [{"key": g.key, "count": g.count} for g in summary.groups],
+                "total_tasks": summary.total_tasks,
+                "total_groups": summary.total_groups,
+                # Only coroutine groups can be narrowed down with the list filter.
+                "drilldown": summary.group_by == "coro",
+            }
+        )
+
+
 async def get_terminated_task_list(request: web.Request) -> web.Response:
     ctx: WebUIContext = request.app[ctx_key]
     async with check_params(request, ListFilterParams) as params:
@@ -291,6 +330,7 @@ async def init_webui(monitor: Monitor) -> web.Application:
     app.router.add_route("GET", "/api/version", get_version)
     app.router.add_route("POST", "/api/task-count", get_task_count)
     app.router.add_route("POST", "/api/live-tasks", get_live_task_list)
+    app.router.add_route("POST", "/api/live-task-summary", get_live_task_summary)
     app.router.add_route("POST", "/api/terminated-tasks", get_terminated_task_list)
     app.router.add_route("DELETE", "/api/task", cancel_task)
     app.router.add_static("/static", Path(__file__).parent / "static")

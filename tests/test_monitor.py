@@ -205,6 +205,16 @@ async def test_basic_monitor(event_loop, monitor: Monitor):
     resp = await invoke_command(monitor, ["ps"])
     assert "Task" in resp
 
+    resp = await invoke_command(monitor, ["ps-summary"])
+    assert "groups" in resp
+    assert "Coroutine" in resp
+
+    resp = await invoke_command(monitor, ["ps-summary", "-g", "location", "-n", "3"])
+    assert "Created Location" in resp
+
+    with pytest.raises(click.UsageError):
+        await invoke_command(monitor, ["ps-summary", "-n", "0"])
+
     with pytest.raises(click.UsageError):
         await invoke_command(monitor, ["ps", "123"])
 

@@ -89,6 +89,35 @@
     >Refresh</button>
   </div>
 </div>
+<div class="px-4 pt-4 sm:px-6 lg:px-8" x-data="{ open: false }">
+  <div class="flex items-center gap-x-3">
+    <button type="button" class="text-sm font-semibold text-gray-900" @click="open = !open">
+      <span x-text="open ? '▾' : '▸'"></span> Summary
+    </button>
+    <label for="summary-group-by" class="text-sm text-gray-500" x-show="open">Group by</label>
+    <select id="summary-group-by" x-show="open"
+      class="rounded-md border-0 py-1 pl-2 pr-8 text-sm text-gray-900 ring-1 ring-inset ring-gray-300 focus:ring-2 focus:ring-indigo-600">
+      <option value="coro">Coroutine</option>
+      <option value="created_location">Created Loc.</option>
+    </select>
+  </div>
+  <table class="mt-2 min-w-full divide-y divide-gray-200" x-show="open">
+    <thead>
+      <tr>
+        <th scope="col" class="w-20 px-1 py-1.5 text-left text-sm font-semibold text-gray-900">Count</th>
+        <th scope="col" class="px-1 py-1.5 text-left text-sm font-semibold text-gray-900">Group</th>
+      </tr>
+    </thead>
+    <tbody id="summary-body" class="divide-y divide-gray-200"
+      hx-trigger="load, refresh from:body, change from:#summary-group-by, click from:#refresh-button, keyup changed delay:300ms from:#filter-keyword"
+      hx-post="/api/live-task-summary"
+      hx-swap="innerHTML"
+      hx-vals="js:taskSummaryParams()"
+      mustache-template="live-task-summary"
+    >
+    </tbody>
+  </table>
+</div>
 <div class="px-4 sm:px-6 lg:px-8">
   <div class="mt-8 flow-root">
     <div class="-mx-4 -my-2 overflow-x-auto sm:-mx-6 lg:-mx-8">
@@ -158,6 +187,23 @@
 </div>
 
 {% raw %}
+<template id="live-task-summary">
+{{# groups}}
+<tr>
+  <td class="whitespace-nowrap px-1 py-1.5 text-sm font-medium text-gray-900">{{ count }}</td>
+  <td class="break-all px-1 py-1.5 font-mono text-xs text-gray-500">
+    {{# drilldown}}
+    <button type="button" class="text-left text-indigo-600 hover:underline"
+      data-filter="{{ key }}" onclick="drillDownTaskGroup(this.dataset.filter)">{{ key }}</button>
+    {{/ drilldown}}
+    {{^ drilldown}}{{ key }}{{/ drilldown}}
+  </td>
+</tr>
+{{/ groups}}
+<tr>
+  <td colspan="2" class="px-1 py-1.5 text-xs text-gray-400">{{ total_tasks }} tasks in {{ total_groups }} groups</td>
+</tr>
+</template>
 <template id="live-task-list">
 {{# tasks}}
 <tr>
@@ -347,6 +393,19 @@
       params.sort_order = pagination.sort_order || "asc";
     }
     return Object.assign(params, extra || {});
+  }
+  function taskSummaryParams() {
+    const params = taskListParams();
+    return {
+      filter: params.filter,
+      persistent: params.persistent,
+      group_by: document.getElementById("summary-group-by").value,
+      limit: 10,
+    };
+  }
+  function drillDownTaskGroup(filter) {
+    document.getElementById("filter-keyword").value = filter;
+    htmx.trigger(document.getElementById("list-body"), "refresh", {});
   }
   function toggleTaskSort(key) {
     const pagination = Alpine.store("pagination");
