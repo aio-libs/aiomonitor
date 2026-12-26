@@ -163,6 +163,7 @@ class Monitor:
         self._max_termination_history = max_termination_history
 
         self._ui_started = threading.Event()
+        self._ui_startup_error: Optional[BaseException] = None
         self._ui_thread = threading.Thread(target=self._ui_main, args=(), daemon=True)
 
     @property
@@ -198,6 +199,12 @@ class Monitor:
         self._event_loop_thread_id = threading.get_ident()
         self._ui_thread.start()
         self._ui_started.wait()
+        if self._ui_startup_error is not None:
+            # The UI thread failed before serving (e.g., a port is in use).
+            self._ui_thread.join()
+            self._monitored_loop.set_task_factory(self._original_task_factory)
+            self._closed = True
+            raise self._ui_startup_error
 
     @property
     def closed(self) -> bool:
@@ -549,7 +556,14 @@ class Monitor:
         return task
 
     def _ui_main(self) -> None:
-        asyncio.run(self._ui_main_async())
+        try:
+            asyncio.run(self._ui_main_async())
+        except BaseException as e:
+            if self._ui_started.is_set():
+                raise
+            # Hand the error to start(), which is still waiting for the UI.
+            self._ui_startup_error = e
+            self._ui_started.set()
 
     async def _ui_main_async(self) -> None:
         loop = asyncio.get_running_loop()

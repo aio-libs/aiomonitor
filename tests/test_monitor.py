@@ -7,6 +7,7 @@ import functools
 import io
 import socket
 import sys
+import threading
 import unittest.mock
 from typing import Sequence
 
@@ -155,6 +156,40 @@ async def test_ctor(event_loop, console_enabled):
     # make sure that monitor inside async func can exit correctly
     with Monitor(event_loop, console_enabled=console_enabled):
         await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_start_raises_when_webui_port_is_busy(unused_port) -> None:
+    loop = asyncio.get_running_loop()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
+        blocker.bind(("127.0.0.1", 0))
+        blocker.listen()
+        mon = Monitor(
+            loop,
+            termui_port=unused_port(),
+            webui_port=blocker.getsockname()[1],
+            console_enabled=False,
+            hook_task_factory=True,
+        )
+        original_factory = loop.get_task_factory()
+        errors: list[BaseException] = []
+
+        def start() -> None:
+            try:
+                mon.start()
+            except BaseException as e:
+                errors.append(e)
+
+        # Run start() in a daemon thread so that a regression fails the test
+        # instead of hanging the whole test run.
+        starter = threading.Thread(target=start, daemon=True)
+        starter.start()
+        await asyncio.to_thread(starter.join, 10)
+        assert not starter.is_alive(), "Monitor.start() hangs on a busy port"
+    assert len(errors) == 1 and isinstance(errors[0], OSError)
+    assert mon.closed
+    assert loop.get_task_factory() is original_factory
+    mon.close()  # a no-op after a failed start
 
 
 @pytest.mark.asyncio
