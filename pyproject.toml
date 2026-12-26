@@ -66,7 +66,7 @@ dev = [
     "pytest-sugar==1.1.1",
     "ruff==0.15.2",
     "terminaltables==3.1.10",
-    "towncrier==24.8.0",
+    "towncrier==26.9.0",
     "types-requests",
     "telnetlib3==2.6.0",
     "uvloop==0.24.0",
