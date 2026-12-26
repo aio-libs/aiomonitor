@@ -1,0 +1,32 @@
+line-length = 88
+preview = true
+src = [
+  "aiomonitor",
+  "tests",
+  "examples",
+]
+
+[format]
+preview = true
+
+[lint]
+ignore = [
+  "E203",
+  "E501",
+  "E731",
+  "Q000",
+]
+select = [
+  "B",  # flake8-bugbear
+  "E",  # pycodestyle errors
+  "F",  # pyflakes
+  "I",  # isort
+  "Q",  # flake8-quotes
+  "W",  # pycodestyle warnings
+]
+
+[lint.isort]
+known-first-party = [
+  "aiomonitor",
+]
+split-on-trailing-comma = true

@@ -86,29 +86,6 @@ readme = {file = ["README.rst", "CHANGES.rst"], content-type = "text/x-rst"}
 [tool.setuptools.packages.find]
 exclude = ["examples*", "tools*"]
 
-[tool.ruff]
-line-length = 88
-src = ["aiomonitor", "tests", "examples"]
-preview = true
-
-[tool.ruff.lint]
-select = [
-    "E",  # pycodestyle errors
-    "W",  # pycodestyle warnings
-    "F",  # pyflakes
-    "I",  # isort
-    "B",  # flake8-bugbear
-    "Q",  # flake8-quotes
-]
-ignore = ["E203", "E731", "E501", "Q000"]
-
-[tool.ruff.lint.isort]
-known-first-party = ["aiomonitor"]
-split-on-trailing-comma = true
-
-[tool.ruff.format]
-preview = true
-
 [tool.mypy]
 mypy_path = ["."]
 ignore_missing_imports = true
