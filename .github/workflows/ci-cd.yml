@@ -82,7 +82,7 @@ jobs:
     - name: Run tests
       run: uv run pytest --cov=aiomonitor --cov-report=xml -v tests
     - name: Upload coverage data
-      uses: codecov/codecov-action@v6
+      uses: codecov/codecov-action@v7
 
   check:  # This job does nothing and is only used for the branch protection
     name: ✅ Ensure the required checks passing
