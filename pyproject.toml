@@ -68,7 +68,7 @@ dev = [
     "terminaltables==3.1.10",
     "towncrier==26.9.0",
     "types-requests",
-    "telnetlib3==2.6.0",
+    "telnetlib3==5.0.3",
     "uvloop==0.24.0",
 ]
 doc = [
